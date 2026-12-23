@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "MeetAt",
+    "slug": "meetat",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "backgroundColor": "#0b0e14",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "MeetAt uses your camera for video meetings.",
+        "NSMicrophoneUsageDescription": "MeetAt uses your microphone for voice calls."
+      }
+    },
+    "android": {
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "INTERNET"
+      ]
+    }
+  }
+}

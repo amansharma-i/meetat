@@ -1,0 +1,57 @@
+# Self-hosted multi-node LiveKit + Redis + PostgreSQL + TURN stack for MeetAt
+# Usage: docker compose -f infra/docker-compose.yml up -d
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: meetat
+      POSTGRES_PASSWORD: change_me_strong_password
+      POSTGRES_DB: meetat
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    depends_on:
+      - redis
+    command: --config /etc/livekit.yaml
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"       # HTTP / WebSocket signaling
+      - "7881:7881"       # WebRTC TCP fallback
+      - "50000-50100:50000-50100/udp" # WebRTC media UDP range
+
+  coturn:
+    image: coturn/coturn:latest
+    restart: unless-stopped
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--realm=meetat.local"
+      - "--listening-port=3478"
+      - "--min-port=49152"
+      - "--max-port=49252"
+      - "--use-auth-secret"
+      - "--static-auth-secret=replace_with_shared_turn_secret"
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+
+volumes:
+  redis_data:
+  pg_data:

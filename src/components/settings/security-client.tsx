@@ -1,0 +1,305 @@
+"use client";
+
+import { useState, FormEvent } from "react";
+import Link from "next/link";
+import { ArrowLeft, Check, Copy, ShieldCheck, ShieldOff } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
+import { SoundToggle } from "@/components/sound-toggle";
+import { SecurityMonitor } from "@/components/security/security-monitor";
+import { studioSound } from "@/lib/sounds";
+
+type SecurityUser = {
+  id: string;
+  email: string;
+  name: string;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  providers: string[];
+};
+
+export function SecurityClient({ initialUser }: { initialUser: SecurityUser }) {
+  const [enabled, setEnabled] = useState(initialUser.twoFactorEnabled);
+  const [secret, setSecret] = useState<string | null>(null);
+  const [otpauthUri, setOtpauthUri] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const startSetup = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/auth/2fa/setup", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Could not start 2FA setup.");
+        return;
+      }
+      setSecret(data.secret);
+      setOtpauthUri(data.otpauthUri);
+      studioSound.play("click");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const confirmEnable = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/auth/2fa/enable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Invalid authenticator code.");
+        return;
+      }
+      studioSound.play("join");
+      setEnabled(true);
+      setRecoveryCodes(data.recoveryCodes);
+      setSecret(null);
+      setOtpauthUri(null);
+      setCode("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const disableTwoFactor = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/auth/2fa/disable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Invalid authenticator code.");
+        return;
+      }
+      studioSound.play("click");
+      setEnabled(false);
+      setRecoveryCodes(null);
+      setCode("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const copySecret = async () => {
+    if (!secret) return;
+    await navigator.clipboard.writeText(secret);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="min-h-dvh bg-studio-bg text-studio-text">
+      <header className="border-b border-hairline bg-studio-bg/85 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-[960px] items-center justify-between px-4 sm:px-6">
+          <div className="flex items-center gap-4">
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-2 text-[13px] text-studio-secondary hover:text-studio-text"
+            >
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.6} />
+              <span>Dashboard</span>
+            </Link>
+            <span className="h-4 w-px bg-hairline" />
+            <BrandMark />
+          </div>
+          <SoundToggle compact />
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[760px] px-4 py-10 sm:px-6 space-y-6">
+        <div>
+          <p className="font-mono text-[12px] text-signal">Account security</p>
+          <h1 className="mt-1.5 text-[28px] font-medium tracking-[-0.02em]">
+            Security &amp; 2FA
+          </h1>
+          <p className="mt-1 text-[14px] text-studio-secondary">
+            Manage authenticator-app two-factor protection and linked sign-in methods.
+          </p>
+        </div>
+
+        {/* 2FA Panel */}
+        <section className="rounded-[16px] glass-panel p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-studio-raised text-signal">
+                {enabled ? (
+                  <ShieldCheck className="h-5 w-5" strokeWidth={1.7} />
+                ) : (
+                  <ShieldOff className="h-5 w-5 text-studio-muted" strokeWidth={1.7} />
+                )}
+              </div>
+              <div>
+                <h2 className="text-[16px] font-medium text-studio-text">
+                  Authenticator app (TOTP)
+                </h2>
+                <p className="mt-1 text-[13.5px] text-studio-secondary">
+                  {enabled
+                    ? "Two-factor authentication is active on your account."
+                    : "Require a 6-digit code from Google Authenticator, 1Password, or Authy when signing in."}
+                </p>
+              </div>
+            </div>
+
+            {!enabled && !secret && (
+              <button
+                type="button"
+                onClick={startSetup}
+                disabled={loading}
+                className="h-9 rounded-[9px] bg-studio-text px-4 text-[13px] font-medium text-studio-deep hover:bg-white cursor-pointer"
+              >
+                Set up 2FA
+              </button>
+            )}
+          </div>
+
+          {secret && (
+            <form onSubmit={confirmEnable} className="mt-6 space-y-4 border-t border-hairline pt-5">
+              <p className="text-[13.5px] text-studio-secondary">
+                Add this setup key to your authenticator app, then enter the 6-digit code it generates.
+              </p>
+
+              <div className="flex items-center justify-between gap-3 rounded-[10px] bg-studio-deep/85 px-4 py-3 shadow-[inset_0_0_0_1px_rgba(237,241,247,0.09)]">
+                <code className="break-all font-mono text-[13px] text-signal">{secret}</code>
+                <button
+                  type="button"
+                  onClick={copySecret}
+                  className="glass-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-[12px] cursor-pointer"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-signal" strokeWidth={1.8} />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.6} />
+                  )}
+                  {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+
+              {otpauthUri && (
+                <a
+                  href={otpauthUri}
+                  className="inline-block text-[12.5px] text-signal hover:underline"
+                >
+                  Open directly in authenticator app
+                </a>
+              )}
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Enter 6-digit code"
+                  className="h-10 flex-1 rounded-[9px] bg-studio-deep/80 px-3.5 font-mono text-[15px] tracking-[0.18em] text-studio-text shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)]"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || code.length !== 6}
+                  className="h-10 rounded-[9px] bg-studio-text px-5 text-[13.5px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
+                >
+                  Verify &amp; enable
+                </button>
+              </div>
+            </form>
+          )}
+
+          {recoveryCodes && (
+            <div className="mt-6 rounded-[12px] bg-studio-deep/80 p-4 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.3)]">
+              <p className="text-[13px] font-medium text-studio-text">
+                Save your recovery codes
+              </p>
+              <p className="mt-1 text-[12.5px] text-studio-secondary">
+                Each code works once if you lose access to your authenticator app.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[13px] text-signal sm:grid-cols-4">
+                {recoveryCodes.map((rc) => (
+                  <div
+                    key={rc}
+                    className="rounded-[7px] bg-studio-raised px-2.5 py-1.5 text-center"
+                  >
+                    {rc}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {enabled && !secret && (
+            <form onSubmit={disableTwoFactor} className="mt-5 flex flex-col gap-2 border-t border-hairline pt-5 sm:flex-row">
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={6}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="Enter 6-digit code to disable"
+                className="h-10 flex-1 rounded-[9px] bg-studio-deep/80 px-3.5 font-mono text-[14px] text-studio-text shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)]"
+              />
+              <button
+                type="submit"
+                disabled={loading || code.length !== 6}
+                className="h-10 rounded-[9px] bg-danger-soft px-4 text-[13px] font-medium text-danger shadow-[inset_0_0_0_1px_rgba(229,72,77,0.35)] disabled:opacity-50 cursor-pointer"
+              >
+                Disable 2FA
+              </button>
+            </form>
+          )}
+
+          {error && (
+            <p role="alert" className="mt-4 text-[13px] text-danger">
+              {error}
+            </p>
+          )}
+        </section>
+
+        {/* Connected accounts */}
+        <section className="rounded-[16px] glass-tile p-6">
+          <h2 className="text-[16px] font-medium text-studio-text">
+            Sign-in methods
+          </h2>
+          <div className="mt-4 divide-y divide-hairline text-[13.5px]">
+            <div className="flex items-center justify-between py-3">
+              <span className="text-studio-secondary">Email ({initialUser.email})</span>
+              <span className="font-mono text-[12px] text-signal">
+                {initialUser.emailVerified ? "Verified" : "Pending"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-3">
+              <span className="text-studio-secondary">Google OAuth</span>
+              <span className="font-mono text-[12px] text-studio-muted">
+                {initialUser.providers.includes("google") ? "Connected" : "Not linked"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-3">
+              <span className="text-studio-secondary">GitHub OAuth</span>
+              <span className="font-mono text-[12px] text-studio-muted">
+                {initialUser.providers.includes("github") ? "Connected" : "Not linked"}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Intrusion Firewall & Banned IPs */}
+        <SecurityMonitor />
+      </main>
+    </div>
+  );
+}

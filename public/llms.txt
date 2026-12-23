@@ -1,0 +1,15 @@
+# MeetAt
+
+> MeetAt is a low-latency video meeting and conferencing platform built on WebRTC and LiveKit SFU architecture, designed for 100+ concurrent participants across web, desktop, and mobile.
+
+## Core Capabilities
+- Instant shareable meeting rooms with zero-friction pre-join audio/video studio checks
+- Dual room modes: Meeting Mode (collaborative A/V) and Webinar Mode (stage + 100+ listeners)
+- Adaptive stream and dynacast pagination so large rooms stay smooth and low-bandwidth
+- Real-time screen sharing, in-room chat, live reactions, and raise hand over WebRTC data channels
+- Tactile Web Audio acoustic feedback cues with one-click mute persistence
+- Self-hostable LiveKit backend path for predictable, low-cost scaling
+
+## Key URLs
+- Home: /
+- Meeting room: /room/[slug]

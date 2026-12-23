@@ -1,0 +1,22 @@
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: true
+
+redis:
+  address: redis:6379
+
+keys:
+  # Replace with strong production credentials and mirror in .env.local
+  API_KEY_REPLACE_ME: API_SECRET_REPLACE_ME_MIN_32_CHARACTERS_LONG
+
+room:
+  auto_create: true
+  empty_timeout: 300
+  max_participants: 500
+
+logging:
+  level: info
+  json: true
