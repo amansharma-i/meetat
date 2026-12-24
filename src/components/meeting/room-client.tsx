@@ -15,13 +15,15 @@ import {
 } from "livekit-client";
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  BarChart3,
   Check,
   ChevronLeft,
   ChevronRight,
   Circle,
   Copy,
-  FileText,
+  Download,
   Hand,
+  Lock,
   MessageSquare,
   Mic,
   MicOff,
@@ -29,43 +31,79 @@ import {
   PenTool,
   PhoneOff,
   Pin,
-  Send,
+  RefreshCw,
+  Shield,
   SlidersHorizontal,
   Smile,
   Subtitles,
+  Unlock,
   Users,
   Video,
   VideoOff,
+  Volume2,
   X,
 } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { SoundToggle } from "@/components/sound-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { UserAvatar } from "@/components/user-avatar";
 import { PreJoinLobby, type PreJoinPayload } from "@/components/meeting/prejoin-lobby";
 import {
   WhiteboardOverlay,
   type BoardStroke,
 } from "@/components/meeting/whiteboard-overlay";
-import { studioSound } from "@/lib/sounds";
-import { cn, formatDuration, getInitials } from "@/lib/utils";
+import { RoomToolsDrawer } from "@/components/meeting/room-tools-drawer";
+import type {
+  BreakoutRoom,
+  ChatMessage,
+  DataPayload,
+  DrawerTab,
+  PollItem,
+  QaItem,
+  RoomRole,
+  SummaryData,
+  TranscriptEntry,
+} from "@/components/meeting/room-types";
+import {
+  loadDevicePreferences,
+  saveDevicePreferences,
+  type DevicePreferences,
+} from "@/components/device-check-studio";
+import {
+  RESOLUTION_MAP,
+  VIDEO_OVERLAYS,
+  VIRTUAL_BACKGROUNDS,
+  getBackgroundCss,
+  type VideoOverlayId,
+  type VideoResolutionId,
+  type VirtualBackgroundId,
+} from "@/lib/video-effects";
+import { studioSound, type StudioSound } from "@/lib/sounds";
+import { cn, formatDuration } from "@/lib/utils";
+
+type MeetingPolicy = {
+  title: string;
+  screenShareLocked: boolean;
+  muteOnEntry: boolean;
+  allowFileSharing: boolean;
+  allowPolls: boolean;
+  hasPasscode: boolean;
+  waitingRoom: boolean;
+  locked: boolean;
+};
 
 type SessionInfo = {
   token: string;
   url: string;
   room: string;
+  parentRoom: string;
   name: string;
+  avatarUrl?: string | null;
   mode: "meeting" | "webinar";
-  role: "host" | "participant";
+  role: RoomRole;
   audioEnabled: boolean;
   videoEnabled: boolean;
-};
-
-type ChatMessage = {
-  id: string;
-  sender: string;
-  text: string;
-  timestamp: number;
-  self?: boolean;
+  policy: MeetingPolicy | null;
 };
 
 type FloatingReaction = {
@@ -74,26 +112,15 @@ type FloatingReaction = {
   symbol: string;
 };
 
-type DataPayload =
-  | { type: "chat"; id: string; sender: string; text: string; timestamp: number }
-  | { type: "hand"; identity: string; raised: boolean; sender: string }
-  | { type: "reaction"; id: string; sender: string; symbol: string }
-  | { type: "wb_stroke"; stroke: BoardStroke }
-  | { type: "wb_snapshot"; strokes: BoardStroke[] }
-  | { type: "wb_clear" }
-  | { type: "caption"; sender: string; text: string; timestamp: number }
-  | { type: "rename"; identity: string; newName: string; avatarColor?: string };
-
-type SummaryData = {
-  overview: string;
-  highlights: string[];
-  actionItems: string[];
-  provider: string;
-};
-
 const PAGE_SIZE = 16;
-const REACTION_SYMBOLS = ["👏", "👍", "🔥", "❤️", "🎉"];
+const REACTION_SYMBOLS = ["👏", "👍", "🔥", "❤️", "🎉", "😂"];
 const AVATAR_SWATCHES = ["#171d29", "#134e4a", "#1e3a5f", "#4c1d3d", "#3f3f46"];
+
+function getVideoPreset(res: VideoResolutionId) {
+  if (res === "360p") return VideoPresets.h360;
+  if (res === "1080p") return VideoPresets.h1080;
+  return VideoPresets.h720;
+}
 
 function ParticipantVideoTile({
   participant,
@@ -102,8 +129,12 @@ function ParticipantVideoTile({
   handRaised,
   displayNameOverride,
   avatarColor,
+  avatarUrl,
+  isCoHost,
   mirrorVideo,
   videoFilter,
+  virtualBg,
+  overlay = "none",
   pinned,
   onTogglePin,
 }: {
@@ -113,8 +144,12 @@ function ParticipantVideoTile({
   handRaised: boolean;
   displayNameOverride?: string;
   avatarColor?: string;
+  avatarUrl?: string | null;
+  isCoHost?: boolean;
   mirrorVideo?: boolean;
   videoFilter?: "none" | "soft" | "mono";
+  virtualBg?: VirtualBackgroundId;
+  overlay?: VideoOverlayId;
   pinned?: boolean;
   onTogglePin?: () => void;
 }) {
@@ -131,6 +166,7 @@ function ParticipantVideoTile({
     if (videoRef.current) {
       if (isCamActive && camTrack) {
         camTrack.attach(videoRef.current);
+        videoRef.current.play().catch(() => {});
       } else {
         videoRef.current.srcObject = null;
       }
@@ -141,6 +177,7 @@ function ParticipantVideoTile({
       const micTrack = micPub?.track;
       if (micTrack && !micPub?.isMuted) {
         micTrack.attach(audioRef.current);
+        audioRef.current.play().catch(() => {});
       } else {
         audioRef.current.srcObject = null;
       }
@@ -169,17 +206,21 @@ function ParticipantVideoTile({
   }, [participant, syncTracks]);
 
   const micMuted = !participant.isMicrophoneEnabled;
-  const label = displayNameOverride || participant.name || participant.identity || "Participant";
+  const label =
+    displayNameOverride || participant.name || participant.identity || "Participant";
+  const bgCss = virtualBg ? getBackgroundCss(virtualBg) : undefined;
+  const isBlurBg = virtualBg === "blur-light" || virtualBg === "blur-strong";
 
   return (
     <div
       className={cn(
-        "group relative aspect-[16/10] w-full overflow-hidden rounded-[12px] glass-tile transition-shadow duration-200",
+        "group relative aspect-[16/10] w-full overflow-hidden rounded-[14px] glass-tile transition-shadow duration-200",
         isSpeaking &&
-          "shadow-[0_0_0_2px_rgba(45,212,191,0.8),inset_0_1px_0_rgba(255,255,255,0.14)]",
+          "shadow-[0_0_0_2px_rgba(45,212,191,0.85),inset_0_1px_0_rgba(255,255,255,0.14)]",
         pinned &&
-          "shadow-[0_0_0_2px_rgba(245,185,66,0.75),inset_0_1px_0_rgba(255,255,255,0.14)]"
+          "shadow-[0_0_0_2px_rgba(245,185,66,0.8),inset_0_1px_0_rgba(255,255,255,0.14)]"
       )}
+      style={bgCss ? { background: bgCss } : undefined}
     >
       <video
         ref={videoRef}
@@ -187,7 +228,7 @@ function ParticipantVideoTile({
         playsInline
         muted={isLocal}
         className={cn(
-          "h-full w-full object-cover",
+          "h-full w-full object-cover transition-[filter] duration-200",
           isLocal && mirrorVideo !== false && "-scale-x-100",
           videoFilter === "soft" && "brightness-[1.06] contrast-[0.96] saturate-[1.08]",
           videoFilter === "mono" && "grayscale contrast-[1.08]",
@@ -195,16 +236,56 @@ function ParticipantVideoTile({
         )}
       />
 
+      {/* Soft/Strong Background Blur Edge Mask for Participants */}
+      {hasVideo && isBlurBg && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-0 transition-opacity",
+            virtualBg === "blur-light"
+              ? "backdrop-blur-[5px] [mask-image:radial-gradient(ellipse_55%_68%_at_50%_46%,transparent_54%,black_100%)]"
+              : "backdrop-blur-[14px] [mask-image:radial-gradient(ellipse_48%_60%_at_50%_46%,transparent_48%,black_96%)]"
+          )}
+        />
+      )}
+
+      {/* Participant Studio Overlays */}
+      {hasVideo && overlay === "vignette" && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_48%,rgba(0,0,0,0.62)_100%)]"
+        />
+      )}
+      {hasVideo && overlay === "studio-frame" && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-2.5 rounded-[10px] border border-white/20 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.28)]"
+        />
+      )}
+      {hasVideo && overlay === "spotlight" && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(45,212,191,0.08)_0%,transparent_45%,rgba(0,0,0,0.58)_100%)]"
+        />
+      )}
+      {hasVideo && overlay === "letterbox" && (
+        <>
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[10%] bg-black/85" />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-[10%] bg-black/85" />
+        </>
+      )}
+
       {!isLocal && <audio ref={audioRef} autoPlay />}
 
       {!hasVideo && (
         <div className="flex h-full w-full items-center justify-center studio-mesh-lines bg-studio-deep/50">
-          <div
-            className="flex h-16 w-16 items-center justify-center rounded-full text-[18px] font-medium text-studio-text shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_0_1px_rgba(237,241,247,0.12)]"
-            style={{ backgroundColor: avatarColor || "#171d29" }}
-          >
-            {getInitials(label)}
-          </div>
+          <UserAvatar
+            name={label}
+            src={avatarUrl}
+            color={avatarColor || "#171d29"}
+            size="lg"
+            speaking={isSpeaking}
+          />
         </div>
       )}
 
@@ -213,10 +294,11 @@ function ParticipantVideoTile({
           type="button"
           onClick={onTogglePin}
           aria-label={pinned ? "Unpin participant" : "Pin participant"}
-          title={pinned ? "Unpin" : "Pin"}
           className={cn(
             "absolute left-2.5 top-2.5 inline-flex h-7 w-7 items-center justify-center rounded-[7px] bg-studio-deep/75 backdrop-blur-md transition-opacity cursor-pointer",
-            pinned ? "opacity-100 text-amber" : "opacity-0 group-hover:opacity-100 text-studio-secondary hover:text-studio-text"
+            pinned
+              ? "opacity-100 text-amber"
+              : "opacity-0 group-hover:opacity-100 text-studio-secondary hover:text-studio-text"
           )}
         >
           <Pin className="h-3.5 w-3.5" strokeWidth={1.7} />
@@ -246,6 +328,11 @@ function ParticipantVideoTile({
           <span className="truncate text-[12px] font-medium text-studio-text">
             {label} {isLocal ? "(You)" : ""}
           </span>
+          {isCoHost && (
+            <span className="rounded bg-signal-dim px-1 py-0.5 font-mono text-[9px] text-signal">
+              CO-HOST
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -274,7 +361,7 @@ function ScreenShareStage({ publication }: { publication: TrackPublication }) {
         muted
         className="h-full w-full object-contain"
       />
-      <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-[7px] bg-studio-deep/80 px-2.5 py-1 text-[12px] font-medium text-studio-text backdrop-blur-md shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)]">
+      <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-[7px] bg-studio-deep/80 px-2.5 py-1 text-[12px] font-medium text-studio-text backdrop-blur-md">
         <MonitorUp className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
         <span>Shared screen</span>
       </div>
@@ -286,10 +373,20 @@ export function MeetAtRoomClient({
   room,
   initialMode,
   initialRole,
+  meetingTitle,
+  hasPasscode = false,
+  isScheduledMeeting = false,
+  initialPasscode = "",
+  initialAvatarUrl = null,
 }: {
   room: string;
   initialMode: "meeting" | "webinar";
   initialRole: "host" | "participant";
+  meetingTitle?: string | null;
+  hasPasscode?: boolean;
+  isScheduledMeeting?: boolean;
+  initialPasscode?: string;
+  initialAvatarUrl?: string | null;
 }) {
   const router = useRouter();
   const [session, setSession] = useState<SessionInfo | null>(null);
@@ -301,8 +398,25 @@ export function MeetAtRoomClient({
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
-  const handleJoin = useCallback(
-    async (payload: PreJoinPayload, waitingEntryId?: string) => {
+  // Clean ?role=host from the browser address bar so copying the URL never leaks host params
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("role") && isScheduledMeeting) {
+      url.searchParams.delete("role");
+      if (url.searchParams.get("mode") === "meeting") {
+        url.searchParams.delete("mode");
+      }
+      window.history.replaceState({}, "", url.pathname + url.search);
+    }
+  }, [isScheduledMeeting]);
+
+  const requestTokenAndJoin = useCallback(
+    async (
+      targetRoom: string,
+      payload: PreJoinPayload,
+      opts?: { waitingEntryId?: string; parentRoom?: string }
+    ) => {
       setJoining(true);
       setError(null);
       setErrorCode(null);
@@ -312,18 +426,19 @@ export function MeetAtRoomClient({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            room,
+            room: targetRoom,
+            parentRoom: opts?.parentRoom,
             name: payload.name,
             passcode: payload.passcode,
             mode: payload.mode,
             role: payload.role,
-            waitingEntryId,
+            waitingEntryId: opts?.waitingEntryId,
           }),
         });
         const data = await res.json();
         if (!res.ok) {
           if (data.code === "WAITING_ROOM_REQUIRED") {
-            const wRes = await fetch(`/api/meetings/${room}/waiting`, {
+            const wRes = await fetch(`/api/meetings/${targetRoom}/waiting`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ name: payload.name }),
@@ -346,19 +461,29 @@ export function MeetAtRoomClient({
           token: data.token,
           url: data.url,
           room: data.room,
+          parentRoom: opts?.parentRoom || room,
           name: data.name,
+          avatarUrl: initialAvatarUrl,
           mode: data.mode || payload.mode,
           role: data.role || payload.role,
-          audioEnabled: payload.audioEnabled,
+          audioEnabled: data.meetingPolicy?.muteOnEntry
+            ? false
+            : payload.audioEnabled,
           videoEnabled: payload.videoEnabled,
+          policy: data.meetingPolicy ?? null,
         });
       } catch {
-        setError("Network error while requesting a session token.");
+        setError("Network error while requesting a meeting token.");
       } finally {
         setJoining(false);
       }
     },
-    [room]
+    [room, initialAvatarUrl]
+  );
+
+  const handleJoin = useCallback(
+    (payload: PreJoinPayload) => void requestTokenAndJoin(room, payload),
+    [room, requestTokenAndJoin]
   );
 
   useEffect(() => {
@@ -373,7 +498,9 @@ export function MeetAtRoomClient({
         if (data.entry?.status === "admitted") {
           window.clearInterval(timer);
           studioSound.play("join");
-          void handleJoin(waitingState.payload, waitingState.entryId);
+          void requestTokenAndJoin(room, waitingState.payload, {
+            waitingEntryId: waitingState.entryId,
+          });
         } else if (data.entry?.status === "denied") {
           window.clearInterval(timer);
           setWaitingState(null);
@@ -384,7 +511,7 @@ export function MeetAtRoomClient({
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [waitingState, room, handleJoin]);
+  }, [waitingState, room, requestTokenAndJoin]);
 
   if (waitingState) {
     return (
@@ -397,13 +524,14 @@ export function MeetAtRoomClient({
             Waiting room
           </h1>
           <p className="mt-2 text-[14px] leading-[1.6] text-studio-secondary">
-            Asking the host to let <span className="text-studio-text">{waitingState.payload.name}</span> into{" "}
-            <span className="font-mono text-signal">{room}</span>. You will join automatically once admitted.
+            Asking the host to admit{" "}
+            <span className="text-studio-text">{waitingState.payload.name}</span> into{" "}
+            <span className="font-mono text-signal">{room}</span>. You will enter automatically once approved.
           </p>
           <button
             type="button"
             onClick={() => setWaitingState(null)}
-            className="glass-control mt-6 h-10 w-full rounded-[9px] text-[13px] font-medium text-studio-secondary hover:text-studio-text cursor-pointer"
+            className="glass-control mt-6 h-10 w-full rounded-[9px] text-[13px] font-medium cursor-pointer"
           >
             Cancel request
           </button>
@@ -418,6 +546,10 @@ export function MeetAtRoomClient({
         room={room}
         initialMode={initialMode}
         initialRole={initialRole}
+        meetingTitle={meetingTitle}
+        initialHasPasscode={hasPasscode}
+        initialPasscode={initialPasscode}
+        initialAvatarUrl={initialAvatarUrl}
         joining={joining}
         error={error}
         errorCode={errorCode}
@@ -428,7 +560,21 @@ export function MeetAtRoomClient({
 
   return (
     <ActiveMeetingRoom
+      key={`${session.room}-${session.token.slice(-12)}`}
       session={session}
+      onSwitchRoom={(targetRoomSlug) => {
+        void requestTokenAndJoin(
+          targetRoomSlug,
+          {
+            name: session.name,
+            audioEnabled: session.audioEnabled,
+            videoEnabled: session.videoEnabled,
+            mode: "meeting",
+            role: session.role === "host" ? "host" : "participant",
+          },
+          { parentRoom: session.parentRoom }
+        );
+      }}
       onLeave={() => {
         studioSound.play("leave");
         setSession(null);
@@ -440,13 +586,20 @@ export function MeetAtRoomClient({
 
 function ActiveMeetingRoom({
   session,
+  onSwitchRoom,
   onLeave,
 }: {
   session: SessionInfo;
+  onSwitchRoom: (targetRoomSlug: string) => void;
   onLeave: () => void;
 }) {
   const roomRef = useRef<Room | null>(null);
+  const localRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+
+  const [connectAttempt, setConnectAttempt] = useState(0);
   const [connected, setConnected] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState("Connecting...");
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [participantsVersion, setParticipantsVersion] = useState(0);
   const [activeSpeakers, setActiveSpeakers] = useState<Set<string>>(new Set());
@@ -457,83 +610,133 @@ function ActiveMeetingRoom({
   const [handRaised, setHandRaised] = useState(false);
   const [raisedHands, setRaisedHands] = useState<Set<string>>(new Set());
 
-  const [drawer, setDrawer] = useState<"chat" | "participants" | null>(null);
+  const [coHostIds, setCoHostIds] = useState<Set<string>>(new Set());
+  const [myRole, setMyRole] = useState<RoomRole>(session.role);
+  const isModerator = myRole === "host" || myRole === "cohost";
+
+  const [roomLocked, setRoomLocked] = useState(Boolean(session.policy?.locked));
+  const [screenShareLocked, setScreenShareLocked] = useState(
+    Boolean(session.policy?.screenShareLocked)
+  );
+  const [waitingRoomEnabled, setWaitingRoomEnabled] = useState(
+    Boolean(session.policy?.waitingRoom)
+  );
+  const [securityMenuOpen, setSecurityMenuOpen] = useState(false);
+  const [recordMenuOpen, setRecordMenuOpen] = useState(false);
+
+  const [drawer, setDrawer] = useState<DrawerTab | null>(null);
+  const drawerRef = useRef<DrawerTab | null>(null);
+  drawerRef.current = drawer;
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
+  const [dmTargetId, setDmTargetId] = useState<string | null>(null);
   const [unreadChat, setUnreadChat] = useState(0);
+  const [notes, setNotes] = useState("");
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [showReactionPicker, setShowReactionPicker] = useState(false);
+  const [showSoundboardPop, setShowSoundboardPop] = useState(false);
 
-  // Phase 3: Whiteboard, Live Captions, Recording & AI Summary
+  // Whiteboard, Captions, Transcript, Polls, Q&A, Breakouts
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [strokes, setStrokes] = useState<BoardStroke[]>([]);
   const strokesRef = useRef<BoardStroke[]>([]);
   strokesRef.current = strokes;
+
   const [waitingQueue, setWaitingQueue] = useState<
     Array<{ id: string; name: string; requestedAt: string }>
   >([]);
   const [captionsOn, setCaptionsOn] = useState(false);
-  const [transcript, setTranscript] = useState<
-    Array<{ speaker: string; text: string; timestamp: number }>
-  >([]);
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [activeCaption, setActiveCaption] = useState<{
     speaker: string;
     text: string;
   } | null>(null);
-  const [recording, setRecording] = useState(false);
+
+  const [polls, setPolls] = useState<PollItem[]>([]);
+  const [qaItems, setQaItems] = useState<QaItem[]>([]);
+  const [breakoutRooms, setBreakoutRooms] = useState<BreakoutRoom[]>([]);
+  const [breakoutOpen, setBreakoutOpen] = useState(false);
+
+  // Cloud + Local Recording
+  const [cloudRecording, setCloudRecording] = useState(false);
   const [egressId, setEgressId] = useState<string | null>(null);
-  const [phase3Notice, setPhase3Notice] = useState<string | null>(null);
+  const [localRecording, setLocalRecording] = useState(false);
+
+  // Notices & Prompts
+  const [toast, setToast] = useState<string | null>(null);
+  const [unmutePromptFrom, setUnmutePromptFrom] = useState<string | null>(null);
   const [summary, setSummary] = useState<SummaryData | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
-  // Zoom & Meet Parity: Rename, Personalization & Pin
+  // Identity, Devices & Personalization
+  const [devPrefs, setDevPrefs] = useState<DevicePreferences>(loadDevicePreferences);
   const [localName, setLocalName] = useState(session.name);
   const [renameDraft, setRenameDraft] = useState(session.name);
   const [nameOverrides, setNameOverrides] = useState<Record<string, string>>({});
   const [avatarColors, setAvatarColors] = useState<Record<string, string>>({});
+  const [avatarUrlOverrides, setAvatarUrlOverrides] = useState<Record<string, string>>({});
+  const [overlayOverrides, setOverlayOverrides] = useState<Record<string, VideoOverlayId>>({});
+  const [bgOverrides, setBgOverrides] = useState<Record<string, VirtualBackgroundId>>({});
   const [myAvatarColor, setMyAvatarColor] = useState("#134e4a");
-  const [mirrorVideo, setMirrorVideo] = useState(true);
   const [videoFilter, setVideoFilter] = useState<"none" | "soft" | "mono">("none");
+  const [videoOverlay, setVideoOverlay] = useState<VideoOverlayId>("none");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
 
-  // Hydrate saved personalization preferences
+  const [page, setPage] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [copied, setCopied] = useState(false);
+
+  const canPublish = session.mode === "meeting" || isModerator;
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
+  }, []);
+
   useEffect(() => {
+    setDevPrefs(loadDevicePreferences());
     try {
       const savedColor = window.localStorage.getItem("meetat:avatar-color");
       if (savedColor) setMyAvatarColor(savedColor);
-      const savedMirror = window.localStorage.getItem("meetat:mirror-video");
-      if (savedMirror === "false") setMirrorVideo(false);
       const savedFilter = window.localStorage.getItem("meetat:video-filter");
       if (savedFilter === "none" || savedFilter === "soft" || savedFilter === "mono") {
         setVideoFilter(savedFilter);
+      }
+      const savedOverlay = window.localStorage.getItem("meetat:video-overlay") as VideoOverlayId | null;
+      if (savedOverlay && ["none", "vignette", "studio-frame", "spotlight", "letterbox"].includes(savedOverlay)) {
+        setVideoOverlay(savedOverlay);
       }
     } catch {
       // Ignore storage access errors.
     }
   }, []);
 
-  const [page, setPage] = useState(0);
-  const [elapsed, setElapsed] = useState(0);
-  const [copied, setCopied] = useState(false);
-
-  const canPublish = session.mode === "meeting" || session.role === "host";
-  const drawerRef = useRef(drawer);
-  drawerRef.current = drawer;
-
   const publishDataPayload = useCallback(async (payload: DataPayload) => {
     const lkRoom = roomRef.current;
-    if (!lkRoom) return;
+    if (!lkRoom || lkRoom.state !== "connected") return;
     const encoded = new TextEncoder().encode(JSON.stringify(payload));
     await lkRoom.localParticipant.publishData(encoded, { reliable: true });
   }, []);
 
+  // CRITICAL FIX: Strict-Mode-safe LiveKit connection with decoupled media error handling
   useEffect(() => {
+    let cancelled = false;
+    const prefs = loadDevicePreferences();
+    const preset = getVideoPreset(prefs.resolution);
+
     const lkRoom = new Room({
       adaptiveStream: true,
       dynacast: true,
       videoCaptureDefaults: {
-        resolution: VideoPresets.h720.resolution,
+        resolution: preset.resolution,
+        deviceId: prefs.videoDeviceId || undefined,
+      },
+      audioCaptureDefaults: {
+        deviceId: prefs.audioDeviceId || undefined,
+        echoCancellation: true,
+        noiseSuppression: prefs.noiseCancellation,
+        autoGainControl: true,
       },
       publishDefaults: {
         simulcast: true,
@@ -543,20 +746,38 @@ function ActiveMeetingRoom({
     });
     roomRef.current = lkRoom;
 
-    const bump = () => setParticipantsVersion((v) => v + 1);
+    const bump = () => {
+      if (!cancelled) setParticipantsVersion((v) => v + 1);
+    };
 
     lkRoom
       .on(RoomEvent.Connected, () => {
+        if (cancelled) return;
         setConnected(true);
+        setConnectionError(null);
+        setConnectionStatus("Connected");
         studioSound.play("join");
         bump();
       })
-      .on(RoomEvent.Disconnected, () => {
-        setConnected(false);
+      .on(RoomEvent.Reconnecting, () => {
+        if (!cancelled) setConnectionStatus("Reconnecting...");
       })
-      .on(RoomEvent.ParticipantConnected, () => {
+      .on(RoomEvent.Reconnected, () => {
+        if (!cancelled) {
+          setConnectionStatus("Connected");
+          notify("Reconnected to meeting.");
+        }
+      })
+      .on(RoomEvent.Disconnected, () => {
+        if (!cancelled) {
+          setConnected(false);
+          setConnectionStatus("Disconnected");
+        }
+      })
+      .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
+        if (cancelled) return;
         bump();
-        // Replay existing whiteboard snapshot so late joiners see prior drawings
+        notify(`${p.name || "Someone"} joined the room.`);
         if (strokesRef.current.length > 0) {
           const snapshot = strokesRef.current.slice(-400);
           const encoded = new TextEncoder().encode(
@@ -566,6 +787,7 @@ function ActiveMeetingRoom({
         }
       })
       .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
+        if (cancelled) return;
         setRaisedHands((prev) => {
           if (!prev.has(p.identity)) return prev;
           const next = new Set(prev);
@@ -581,96 +803,291 @@ function ActiveMeetingRoom({
       .on(RoomEvent.TrackMuted, bump)
       .on(RoomEvent.TrackUnmuted, bump)
       .on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
-        setActiveSpeakers(new Set(speakers.map((s) => s.identity)));
+        if (!cancelled) setActiveSpeakers(new Set(speakers.map((s) => s.identity)));
       })
       .on(RoomEvent.DataReceived, (bytes: Uint8Array) => {
+        if (cancelled) return;
         try {
           const decoded = JSON.parse(new TextDecoder().decode(bytes)) as DataPayload;
-          if (decoded.type === "chat") {
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: decoded.id,
-                sender: decoded.sender,
-                text: decoded.text,
-                timestamp: decoded.timestamp,
-              },
-            ]);
-            if (drawerRef.current !== "chat") {
-              setUnreadChat((c) => c + 1);
+          const myId = lkRoom.localParticipant.identity;
+
+          switch (decoded.type) {
+            case "chat": {
+              if (decoded.targetId && decoded.targetId !== myId) return;
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: decoded.id,
+                  sender: decoded.sender,
+                  senderId: decoded.senderId,
+                  targetId: decoded.targetId,
+                  targetName: decoded.targetName,
+                  text: decoded.text,
+                  timestamp: decoded.timestamp,
+                  file: decoded.file,
+                },
+              ]);
+              if (drawerRef.current !== "chat") setUnreadChat((c) => c + 1);
+              studioSound.play(decoded.targetId ? "dm" : "message");
+              if (decoded.targetId) {
+                notify(`Private message from ${decoded.sender}`);
+              }
+              break;
             }
-            studioSound.play("message");
-          } else if (decoded.type === "hand") {
-            setRaisedHands((prev) => {
-              const next = new Set(prev);
-              if (decoded.raised) next.add(decoded.identity);
-              else next.delete(decoded.identity);
-              return next;
-            });
-            if (decoded.raised) studioSound.play("hand");
-          } else if (decoded.type === "reaction") {
-            setReactions((prev) => [
-              ...prev.slice(-8),
-              { id: decoded.id, sender: decoded.sender, symbol: decoded.symbol },
-            ]);
-            studioSound.play("reaction");
-            window.setTimeout(() => {
-              setReactions((prev) => prev.filter((r) => r.id !== decoded.id));
-            }, 2600);
-          } else if (decoded.type === "wb_stroke") {
-            setStrokes((prev) => [...prev.slice(-1500), decoded.stroke]);
-          } else if (decoded.type === "wb_snapshot") {
-            setStrokes((prev) => (prev.length === 0 ? decoded.strokes.slice(-1500) : prev));
-          } else if (decoded.type === "wb_clear") {
-            setStrokes([]);
-          } else if (decoded.type === "caption") {
-            setTranscript((prev) => [
-              ...prev.slice(-300),
-              {
-                speaker: decoded.sender,
-                text: decoded.text,
-                timestamp: decoded.timestamp,
-              },
-            ]);
-            setActiveCaption({ speaker: decoded.sender, text: decoded.text });
-          } else if (decoded.type === "rename") {
-            setNameOverrides((prev) => ({ ...prev, [decoded.identity]: decoded.newName }));
-            if (decoded.avatarColor) {
-              setAvatarColors((prev) => ({ ...prev, [decoded.identity]: decoded.avatarColor! }));
-            }
+            case "hand":
+              setRaisedHands((prev) => {
+                const next = new Set(prev);
+                if (decoded.raised) next.add(decoded.identity);
+                else next.delete(decoded.identity);
+                return next;
+              });
+              if (decoded.raised) {
+                studioSound.play("hand");
+                notify(`${decoded.sender} raised their hand`);
+              }
+              break;
+            case "lower_all_hands":
+              setRaisedHands(new Set());
+              setHandRaised(false);
+              notify("Host lowered all raised hands.");
+              break;
+            case "reaction":
+              setReactions((prev) => [
+                ...prev.slice(-8),
+                { id: decoded.id, sender: decoded.sender, symbol: decoded.symbol },
+              ]);
+              studioSound.play("reaction");
+              window.setTimeout(() => {
+                setReactions((prev) => prev.filter((r) => r.id !== decoded.id));
+              }, 2600);
+              break;
+            case "wb_stroke":
+              setStrokes((prev) => [...prev.slice(-1500), decoded.stroke]);
+              break;
+            case "wb_snapshot":
+              setStrokes((prev) => (prev.length === 0 ? decoded.strokes.slice(-1500) : prev));
+              break;
+            case "wb_clear":
+              setStrokes([]);
+              break;
+            case "caption":
+              setTranscript((prev) => [
+                ...prev.slice(-400),
+                { speaker: decoded.sender, text: decoded.text, timestamp: decoded.timestamp },
+              ]);
+              setActiveCaption({ speaker: decoded.sender, text: decoded.text });
+              break;
+            case "rename":
+              setNameOverrides((prev) => ({ ...prev, [decoded.identity]: decoded.newName }));
+              if (decoded.avatarColor) {
+                setAvatarColors((prev) => ({ ...prev, [decoded.identity]: decoded.avatarColor! }));
+              }
+              if (decoded.avatarUrl) {
+                setAvatarUrlOverrides((prev) => ({ ...prev, [decoded.identity]: decoded.avatarUrl! }));
+              }
+              if (decoded.overlay) {
+                setOverlayOverrides((prev) => ({
+                  ...prev,
+                  [decoded.identity]: decoded.overlay as VideoOverlayId,
+                }));
+              }
+              if (decoded.virtualBg) {
+                setBgOverrides((prev) => ({
+                  ...prev,
+                  [decoded.identity]: decoded.virtualBg as VirtualBackgroundId,
+                }));
+              }
+              break;
+            case "poll_create":
+              setPolls((prev) => [decoded.poll, ...prev]);
+              studioSound.play("poll");
+              notify(`New poll: ${decoded.poll.question}`);
+              break;
+            case "poll_vote":
+              setPolls((prev) =>
+                prev.map((poll) =>
+                  poll.id !== decoded.pollId
+                    ? poll
+                    : {
+                        ...poll,
+                        options: poll.options.map((o) => {
+                          const without = o.votes.filter((v) => v !== decoded.voterId);
+                          return o.id === decoded.optionId
+                            ? { ...o, votes: [...without, decoded.voterId] }
+                            : { ...o, votes: without };
+                        }),
+                      }
+                )
+              );
+              break;
+            case "poll_close":
+              setPolls((prev) =>
+                prev.map((poll) => (poll.id === decoded.pollId ? { ...poll, closed: true } : poll))
+              );
+              break;
+            case "qa_create":
+              setQaItems((prev) => [decoded.item, ...prev]);
+              studioSound.play("qa");
+              break;
+            case "qa_upvote":
+              setQaItems((prev) =>
+                prev.map((q) =>
+                  q.id !== decoded.id
+                    ? q
+                    : {
+                        ...q,
+                        upvotes: q.upvotes.includes(decoded.voterId)
+                          ? q.upvotes.filter((v) => v !== decoded.voterId)
+                          : [...q.upvotes, decoded.voterId],
+                      }
+                )
+              );
+              break;
+            case "qa_answer":
+              setQaItems((prev) =>
+                prev.map((q) => (q.id === decoded.id ? { ...q, answered: !q.answered } : q))
+              );
+              break;
+            case "qa_delete":
+              setQaItems((prev) => prev.filter((q) => q.id !== decoded.id));
+              break;
+            case "sound_fx":
+              studioSound.play(decoded.sound);
+              notify(`${decoded.sender} played ${decoded.sound}`);
+              break;
+            case "cohost_update":
+              setCoHostIds((prev) => {
+                const next = new Set(prev);
+                if (decoded.isCoHost) next.add(decoded.identity);
+                else next.delete(decoded.identity);
+                return next;
+              });
+              if (decoded.identity === myId) {
+                setMyRole(decoded.isCoHost ? "cohost" : "participant");
+                studioSound.play("cohost");
+                notify(
+                  decoded.isCoHost
+                    ? "You were promoted to Co-Host."
+                    : "Co-Host permissions were removed."
+                );
+              }
+              break;
+            case "mute_request":
+              if (!decoded.targetId || decoded.targetId === myId) {
+                void lkRoom.localParticipant.setMicrophoneEnabled(false);
+                setMicOn(false);
+                studioSound.play("mute");
+                notify(`${decoded.from} muted your microphone.`);
+              }
+              break;
+            case "unmute_request":
+              if (!decoded.targetId || decoded.targetId === myId) {
+                setUnmutePromptFrom(decoded.from);
+                studioSound.play("notification");
+              }
+              break;
+            case "screen_lock":
+              setScreenShareLocked(decoded.locked);
+              notify(
+                decoded.locked
+                  ? `${decoded.from} locked screen sharing.`
+                  : `${decoded.from} unlocked screen sharing.`
+              );
+              break;
+            case "kick_notice":
+              if (decoded.targetId === myId) {
+                notify(`${decoded.from} removed you from the meeting.`);
+                window.setTimeout(onLeave, 700);
+              }
+              break;
+            case "ban_notice":
+              if (decoded.targetId === myId) {
+                notify(`${decoded.from} banned you from this meeting.`);
+                window.setTimeout(onLeave, 700);
+              }
+              break;
+            case "end_meeting":
+              notify(`${decoded.from} ended the meeting.`);
+              window.setTimeout(onLeave, 900);
+              break;
+            case "breakout_state":
+              setBreakoutRooms(decoded.rooms);
+              setBreakoutOpen(decoded.open);
+              if (decoded.announcement) {
+                studioSound.play("breakout");
+                notify(`Breakout broadcast: ${decoded.announcement}`);
+              }
+              break;
+            case "notes_sync":
+              setNotes(decoded.notes);
+              break;
           }
         } catch {
-          // Ignore malformed data channel packets.
+          // Ignore malformed data packets.
         }
       });
 
     const connectRoom = async () => {
+      setConnectionError(null);
+      setConnectionStatus("Connecting...");
+
       try {
-        await lkRoom.connect(session.url, session.token);
-        if (canPublish) {
-          if (session.audioEnabled) {
+        await lkRoom.connect(session.url.trim(), session.token.trim());
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/client initiated disconnect|abort/i.test(msg)) return;
+        console.error("LiveKit connect error:", err);
+        setConnectionError(
+          `Could not connect to LiveKit (${msg || "check network or firewall"}).`
+        );
+        return;
+      }
+
+      if (cancelled) return;
+
+      // Decouple camera/mic errors so missing hardware never fakes a server failure.
+      // Publish sequentially only while still connected to avoid LiveKit track resolver races.
+      if (canPublish && lkRoom.state === "connected") {
+        if (session.audioEnabled) {
+          try {
             await lkRoom.localParticipant.setMicrophoneEnabled(true);
-          }
-          if (session.videoEnabled) {
-            await lkRoom.localParticipant.setCameraEnabled(true);
+          } catch {
+            if (!cancelled) {
+              setMicOn(false);
+              notify("Microphone unavailable or denied — joined muted.");
+            }
           }
         }
-        bump();
-      } catch (err) {
-        console.error("LiveKit connection error:", err);
-        setConnectionError(
-          "Could not connect to the LiveKit server. Check your credentials and network."
-        );
+        if (!cancelled && lkRoom.state === "connected" && session.videoEnabled) {
+          try {
+            await lkRoom.localParticipant.setCameraEnabled(true);
+          } catch {
+            if (!cancelled) {
+              setCamOn(false);
+              notify("Camera unavailable or denied — joined without video.");
+            }
+          }
+        }
       }
+      bump();
     };
 
-    connectRoom();
+    // Defer connect by one tick so React 19 Strict Mode's immediate unmount cancels
+    // before opening a WebSocket — eliminating "missing track resolver" & ghost peers.
+    const connectTimer = window.setTimeout(() => {
+      if (!cancelled) void connectRoom();
+    }, 0);
 
     return () => {
-      lkRoom.disconnect();
+      cancelled = true;
+      window.clearTimeout(connectTimer);
+      if (lkRoom.state !== "disconnected") {
+        lkRoom.disconnect().catch(() => {});
+      }
       roomRef.current = null;
     };
-  }, [session, canPublish]);
+  }, [session, canPublish, connectAttempt, notify, onLeave]);
 
   useEffect(() => {
     if (!connected) return;
@@ -678,12 +1095,12 @@ function ActiveMeetingRoom({
     return () => window.clearInterval(timer);
   }, [connected]);
 
-  // Host polls waiting room queue
+  // Host/Co-host polls waiting room queue
   useEffect(() => {
-    if (session.role !== "host" || !connected) return;
+    if (!isModerator || !connected) return;
     const poll = async () => {
       try {
-        const res = await fetch(`/api/meetings/${session.room}/waiting`);
+        const res = await fetch(`/api/meetings/${session.parentRoom}/waiting`);
         if (res.ok) {
           const data = await res.json();
           setWaitingQueue(data.entries || []);
@@ -695,32 +1112,18 @@ function ActiveMeetingRoom({
     void poll();
     const timer = window.setInterval(poll, 4000);
     return () => window.clearInterval(timer);
-  }, [session.role, session.room, connected]);
+  }, [isModerator, session.parentRoom, connected]);
 
-  const handleWaitingDecision = useCallback(
-    async (entryId: string, status: "admitted" | "denied") => {
-      const res = await fetch(`/api/meetings/${session.room}/waiting`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entryId, status }),
-      });
-      if (res.ok) {
-        studioSound.play("click");
-        setWaitingQueue((prev) => prev.filter((e) => e.id !== entryId));
-      }
-    },
-    [session.room]
-  );
-
-  // Phase 3: Live captions via Web Speech API broadcast over LiveKit DataChannel
+  // Live captions / transcript via Web Speech API
   useEffect(() => {
     if (!captionsOn || typeof window === "undefined") return;
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown })
+        .webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      setPhase3Notice("Live captions require Chrome or Edge Web Speech API.");
+      notify("Live transcription requires Chrome or Edge Web Speech API.");
       setCaptionsOn(false);
       return;
     }
@@ -744,17 +1147,15 @@ function ActiveMeetingRoom({
       const text = last[0]?.transcript?.trim();
       if (!text) return;
       const timestamp = Date.now();
-      setTranscript((prev) => [...prev.slice(-300), { speaker: session.name, text, timestamp }]);
-      setActiveCaption({ speaker: session.name, text });
-      void publishDataPayload({ type: "caption", sender: session.name, text, timestamp });
+      setTranscript((prev) => [...prev.slice(-400), { speaker: localName, text, timestamp }]);
+      setActiveCaption({ speaker: localName, text });
+      void publishDataPayload({ type: "caption", sender: localName, text, timestamp });
     };
-
     try {
       rec.start();
     } catch {
-      // Ignore already-started recognition errors.
+      // Ignore already started.
     }
-
     return () => {
       try {
         rec.stop();
@@ -762,61 +1163,7 @@ function ActiveMeetingRoom({
         // Ignore stop errors.
       }
     };
-  }, [captionsOn, publishDataPayload, session.name]);
-
-  const handleBoardStroke = useCallback(
-    (stroke: BoardStroke) => {
-      setStrokes((prev) => [...prev.slice(-1500), stroke]);
-      void publishDataPayload({ type: "wb_stroke", stroke });
-    },
-    [publishDataPayload]
-  );
-
-  const handleBoardClear = useCallback(() => {
-    setStrokes([]);
-    void publishDataPayload({ type: "wb_clear" });
-  }, [publishDataPayload]);
-
-  const toggleRecording = useCallback(async () => {
-    setPhase3Notice(null);
-    const res = await fetch(`/api/meetings/${session.room}/recording`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: recording ? "stop" : "start",
-        egressId,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setPhase3Notice(data.error || "Could not toggle cloud recording.");
-      return;
-    }
-    setRecording(Boolean(data.recording));
-    setEgressId(data.egressId || null);
-    studioSound.play("click");
-  }, [session.room, recording, egressId]);
-
-  const generateSummary = useCallback(async () => {
-    setSummaryLoading(true);
-    setPhase3Notice(null);
-    try {
-      const res = await fetch(`/api/meetings/${session.room}/summary`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ room: session.room, transcript }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setPhase3Notice(data.error || "Could not generate AI summary.");
-        return;
-      }
-      setSummary(data.summary);
-      studioSound.play("message");
-    } finally {
-      setSummaryLoading(false);
-    }
-  }, [session.room, transcript]);
+  }, [captionsOn, publishDataPayload, localName, notify]);
 
   const toggleMic = useCallback(async () => {
     if (!canPublish || !roomRef.current) return;
@@ -824,11 +1171,12 @@ function ActiveMeetingRoom({
     try {
       await roomRef.current.localParticipant.setMicrophoneEnabled(next);
       setMicOn(next);
+      setUnmutePromptFrom(null);
       studioSound.play(next ? "unmute" : "mute");
     } catch {
-      // Ignore permission failures.
+      notify("Could not access microphone.");
     }
-  }, [canPublish, micOn]);
+  }, [canPublish, micOn, notify]);
 
   const toggleCam = useCallback(async () => {
     if (!canPublish || !roomRef.current) return;
@@ -838,21 +1186,27 @@ function ActiveMeetingRoom({
       setCamOn(next);
       studioSound.play(next ? "cam-on" : "cam-off");
     } catch {
-      // Ignore permission failures.
+      notify("Could not access camera.");
     }
-  }, [canPublish, camOn]);
+  }, [canPublish, camOn, notify]);
 
   const toggleScreen = useCallback(async () => {
     if (!canPublish || !roomRef.current) return;
+    if (screenShareLocked && !isModerator && !screenOn) {
+      notify("Screen sharing is locked by the host.");
+      return;
+    }
     const next = !screenOn;
     try {
-      await roomRef.current.localParticipant.setScreenShareEnabled(next);
+      await roomRef.current.localParticipant.setScreenShareEnabled(next, {
+        audio: true,
+      });
       setScreenOn(next);
       studioSound.play(next ? "share-on" : "share-off");
     } catch {
-      // User cancelled screen picker.
+      // Cancelled screen picker.
     }
-  }, [canPublish, screenOn]);
+  }, [canPublish, screenShareLocked, isModerator, screenOn, notify]);
 
   const toggleHand = useCallback(async () => {
     const lkRoom = roomRef.current;
@@ -871,87 +1225,195 @@ function ActiveMeetingRoom({
       type: "hand",
       identity: id,
       raised: next,
-      sender: session.name,
+      sender: localName,
     });
-  }, [handRaised, publishDataPayload, session.name]);
+  }, [handRaised, publishDataPayload, localName]);
 
   const sendReaction = useCallback(
     async (symbol: string) => {
       const id = crypto.randomUUID();
       setShowReactionPicker(false);
-      setReactions((prev) => [
-        ...prev.slice(-8),
-        { id, sender: session.name, symbol },
-      ]);
+      setReactions((prev) => [...prev.slice(-8), { id, sender: localName, symbol }]);
       studioSound.play("reaction");
       window.setTimeout(() => {
         setReactions((prev) => prev.filter((r) => r.id !== id));
       }, 2600);
-      await publishDataPayload({
-        type: "reaction",
-        id,
-        sender: session.name,
-        symbol,
+      await publishDataPayload({ type: "reaction", id, sender: localName, symbol });
+    },
+    [publishDataPayload, localName]
+  );
+
+  // Free Local Recording via browser MediaRecorder
+  const toggleLocalRecording = useCallback(async () => {
+    setRecordMenuOpen(false);
+    if (localRecording && localRecorderRef.current) {
+      localRecorderRef.current.stop();
+      setLocalRecording(false);
+      studioSound.play("record-off");
+      notify("Local recording saved to your computer.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true,
       });
-    },
-    [publishDataPayload, session.name]
-  );
+      recordedChunksRef.current = [];
+      const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recordedChunksRef.current, { type: "video/webm" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `meetat-${session.room}-${Date.now()}.webm`;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      };
+      rec.start();
+      localRecorderRef.current = rec;
+      setLocalRecording(true);
+      studioSound.play("record-on");
+      notify("Local recording started — click Record again to save.");
+    } catch {
+      notify("Local recording cancelled.");
+    }
+  }, [localRecording, session.room, notify]);
 
-  const applyPersonalization = useCallback(
-    async (e: FormEvent) => {
-      e.preventDefault();
-      const nextName = renameDraft.trim().slice(0, 64);
-      if (!nextName) return;
-      setLocalName(nextName);
-      try {
-        window.localStorage.setItem("meetat:display-name", nextName);
-        window.localStorage.setItem("meetat:avatar-color", myAvatarColor);
-        window.localStorage.setItem("meetat:mirror-video", String(mirrorVideo));
-        window.localStorage.setItem("meetat:video-filter", videoFilter);
-      } catch {
-        // Ignore storage errors.
-      }
-      const id = roomRef.current?.localParticipant.identity;
-      if (id) {
-        setNameOverrides((prev) => ({ ...prev, [id]: nextName }));
-        setAvatarColors((prev) => ({ ...prev, [id]: myAvatarColor }));
-        await publishDataPayload({
-          type: "rename",
-          identity: id,
-          newName: nextName,
-          avatarColor: myAvatarColor,
-        });
-      }
-      studioSound.play("click");
-      setSettingsOpen(false);
-    },
-    [renameDraft, myAvatarColor, mirrorVideo, videoFilter, publishDataPayload]
-  );
+  const toggleCloudRecording = useCallback(async () => {
+    setRecordMenuOpen(false);
+    const res = await fetch(`/api/meetings/${session.room}/recording`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: cloudRecording ? "stop" : "start", egressId }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.error || "Could not toggle cloud recording.");
+      return;
+    }
+    setCloudRecording(Boolean(data.recording));
+    setEgressId(data.egressId || null);
+    studioSound.play(data.recording ? "record-on" : "record-off");
+    notify(
+      data.recording
+        ? "Cloud recording started (saving to Backblaze B2)."
+        : "Cloud recording stopped."
+    );
+  }, [session.room, cloudRecording, egressId, notify]);
 
-  const sendChat = async (e: FormEvent) => {
+  const generateSummary = useCallback(async () => {
+    setSummaryLoading(true);
+    try {
+      const res = await fetch(`/api/meetings/${session.room}/summary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room: session.room, transcript }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify(data.error || "Could not generate AI summary.");
+        return;
+      }
+      setSummary(data.summary);
+      studioSound.play("notification");
+    } finally {
+      setSummaryLoading(false);
+    }
+  }, [session.room, transcript, notify]);
+
+  const applyPersonalization = async (e: FormEvent) => {
     e.preventDefault();
-    const text = draft.trim();
-    if (!text) return;
-    const msg: ChatMessage = {
-      id: crypto.randomUUID(),
-      sender: localName,
-      text,
-      timestamp: Date.now(),
-      self: true,
-    };
-    setDraft("");
-    setMessages((prev) => [...prev, msg]);
+    const nextName = renameDraft.trim().slice(0, 64);
+    if (!nextName) return;
+    setLocalName(nextName);
+    saveDevicePreferences(devPrefs);
+    try {
+      window.localStorage.setItem("meetat:display-name", nextName);
+      window.localStorage.setItem("meetat:avatar-color", myAvatarColor);
+      window.localStorage.setItem("meetat:video-filter", videoFilter);
+      window.localStorage.setItem("meetat:video-overlay", videoOverlay);
+    } catch {
+      // Ignore storage errors.
+    }
+    const id = roomRef.current?.localParticipant.identity;
+    if (id) {
+      setNameOverrides((prev) => ({ ...prev, [id]: nextName }));
+      setAvatarColors((prev) => ({ ...prev, [id]: myAvatarColor }));
+      await publishDataPayload({
+        type: "rename",
+        identity: id,
+        newName: nextName,
+        avatarColor: myAvatarColor,
+        avatarUrl: session.avatarUrl,
+        overlay: videoOverlay,
+        virtualBg: devPrefs.virtualBg,
+      });
+    }
     studioSound.play("click");
-    await publishDataPayload({
-      type: "chat",
-      id: msg.id,
-      sender: msg.sender,
-      text: msg.text,
-      timestamp: msg.timestamp,
+    setSettingsOpen(false);
+    notify("Identity and preferences saved.");
+  };
+
+  // Host & Co-Host API helpers
+  const callHostApi = async (body: Record<string, unknown>) => {
+    return fetch(`/api/meetings/${session.parentRoom}/host`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
     });
   };
 
-  // Studio keyboard shortcuts (M / V / S / C / H)
+  const participants = useMemo(() => {
+    const lkRoom = roomRef.current;
+    if (!lkRoom) return [] as Participant[];
+    void participantsVersion;
+    const list: Participant[] = [lkRoom.localParticipant];
+    lkRoom.remoteParticipants.forEach((p) => list.push(p));
+    return list;
+  }, [participantsVersion]);
+
+  const avatarUrls = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of participants) {
+      if (p.metadata) {
+        try {
+          const meta = JSON.parse(p.metadata) as { avatarUrl?: string };
+          if (meta.avatarUrl && /^https:\/\//i.test(meta.avatarUrl)) {
+            map[p.identity] = meta.avatarUrl;
+          }
+        } catch {
+          // Ignore invalid metadata JSON.
+        }
+      }
+      if (avatarUrlOverrides[p.identity]) {
+        map[p.identity] = avatarUrlOverrides[p.identity];
+      }
+    }
+    const localId = roomRef.current?.localParticipant.identity;
+    if (localId && session.avatarUrl && !map[localId]) {
+      map[localId] = session.avatarUrl;
+    }
+    return map;
+  }, [participants, avatarUrlOverrides, session.avatarUrl]);
+
+  const activeSpeakerParticipants = useMemo(() => {
+    return participants.filter((p) => activeSpeakers.has(p.identity));
+  }, [participants, activeSpeakers]);
+
+  const screenSharePub = useMemo(() => {
+    void participantsVersion;
+    for (const p of participants) {
+      const pub = p.getTrackPublication(Track.Source.ScreenShare);
+      if (pub?.track && !pub.isMuted) return pub;
+    }
+    return null;
+  }, [participants, participantsVersion]);
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -959,10 +1421,10 @@ function ActiveMeetingRoom({
         return;
       }
       const key = e.key.toLowerCase();
-      if (key === "m") toggleMic();
-      else if (key === "v") toggleCam();
-      else if (key === "s") toggleScreen();
-      else if (key === "h") toggleHand();
+      if (key === "m") void toggleMic();
+      else if (key === "v") void toggleCam();
+      else if (key === "s") void toggleScreen();
+      else if (key === "h") void toggleHand();
       else if (key === "c") {
         setDrawer((prev) => {
           const next = prev === "chat" ? null : "chat";
@@ -975,24 +1437,6 @@ function ActiveMeetingRoom({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [toggleMic, toggleCam, toggleScreen, toggleHand]);
 
-  const participants = useMemo(() => {
-    const lkRoom = roomRef.current;
-    if (!lkRoom) return [] as Participant[];
-    void participantsVersion;
-    const list: Participant[] = [lkRoom.localParticipant];
-    lkRoom.remoteParticipants.forEach((p) => list.push(p));
-    return list;
-  }, [participantsVersion]);
-
-  const screenSharePub = useMemo(() => {
-    void participantsVersion;
-    for (const p of participants) {
-      const pub = p.getTrackPublication(Track.Source.ScreenShare);
-      if (pub?.track && !pub.isMuted) return pub;
-    }
-    return null;
-  }, [participants, participantsVersion]);
-
   const totalPages = Math.max(1, Math.ceil(participants.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
   const pagedParticipants = participants.slice(
@@ -1002,7 +1446,7 @@ function ActiveMeetingRoom({
 
   const gridCols =
     pagedParticipants.length <= 1
-      ? "grid-cols-1 max-w-[920px] mx-auto"
+      ? "grid-cols-1 max-w-[960px] mx-auto"
       : pagedParticipants.length <= 2
       ? "grid-cols-1 md:grid-cols-2"
       : pagedParticipants.length <= 4
@@ -1011,53 +1455,147 @@ function ActiveMeetingRoom({
       ? "grid-cols-2 lg:grid-cols-3"
       : "grid-cols-2 md:grid-cols-3 xl:grid-cols-4";
 
-  const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      studioSound.play("click");
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Ignore clipboard failures.
-    }
-  };
+  const localIdentity = roomRef.current?.localParticipant.identity ?? "local";
+  const inBreakout = session.room !== session.parentRoom;
 
   return (
     <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-studio-deep text-studio-text">
       {/* Top Studio Header */}
-      <header className="z-20 flex h-14 shrink-0 items-center justify-between border-b border-hairline bg-studio-bg/85 px-4 backdrop-blur-xl sm:px-5">
-        <div className="flex items-center gap-3 min-w-0">
-          <BrandMark showWordmark={false} />
+      <header className="z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-studio-bg/90 px-3 backdrop-blur-xl sm:px-5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <BrandMark showWordmark={false} size="sm" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span
                 className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  connected ? "bg-signal" : "bg-amber"
+                  "h-2 w-2 rounded-full shrink-0",
+                  connected ? "bg-signal" : connectionError ? "bg-danger" : "bg-amber"
                 )}
-                aria-hidden="true"
               />
-              <span className="truncate font-mono text-[13px] font-medium text-studio-text">
-                {session.room}
+              <span className="truncate font-mono text-[13px] font-medium">
+                {session.policy?.title || session.room}
               </span>
+              {inBreakout && (
+                <span className="rounded bg-signal-dim px-1.5 py-0.5 font-mono text-[10px] text-signal">
+                  Breakout
+                </span>
+              )}
             </div>
           </div>
-          <span className="hidden sm:inline font-mono text-[12px] tabular-nums text-studio-muted">
-            {formatDuration(elapsed)}
+          <span className="hidden md:inline font-mono text-[11.5px] tabular-nums text-studio-muted">
+            {formatDuration(elapsed)} · {connectionStatus}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <span
+            title="Encrypted over WebRTC DTLS-SRTP + TLS"
+            className="hidden lg:inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-studio-surface px-2.5 font-mono text-[11px] text-studio-secondary shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+          >
+            <Shield className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
+            Encrypted
+          </span>
+
+          {isModerator && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSecurityMenuOpen((v) => !v)}
+                className="glass-control inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium cursor-pointer"
+              >
+                <Lock className="h-3.5 w-3.5 text-signal" />
+                <span className="hidden sm:inline">Security</span>
+              </button>
+              {securityMenuOpen && (
+                <div className="absolute right-0 top-10 z-40 w-[230px] rounded-[12px] glass-panel-strong p-2 space-y-1 text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !roomLocked;
+                      setRoomLocked(next);
+                      await callHostApi({ action: "toggle_lock" });
+                      notify(next ? "Room locked." : "Room unlocked.");
+                    }}
+                    className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 hover:bg-studio-raised cursor-pointer"
+                  >
+                    <span>Lock room</span>
+                    {roomLocked ? <Lock className="h-3.5 w-3.5 text-danger" /> : <Unlock className="h-3.5 w-3.5 text-studio-muted" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !screenShareLocked;
+                      setScreenShareLocked(next);
+                      await callHostApi({ action: "toggle_screen_lock" });
+                      await publishDataPayload({
+                        type: "screen_lock",
+                        locked: next,
+                        from: localName,
+                      });
+                    }}
+                    className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 hover:bg-studio-raised cursor-pointer"
+                  >
+                    <span>Lock screen share</span>
+                    <span className="font-mono text-[10px] text-signal">
+                      {screenShareLocked ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !waitingRoomEnabled;
+                      setWaitingRoomEnabled(next);
+                      await callHostApi({ action: "toggle_lobby" });
+                      notify(next ? "Waiting room enabled." : "Waiting room disabled.");
+                    }}
+                    className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 hover:bg-studio-raised cursor-pointer"
+                  >
+                    <span>Waiting room</span>
+                    <span className="font-mono text-[10px] text-signal">
+                      {waitingRoomEnabled ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                  {myRole === "host" && (
+                    <>
+                      <div className="my-1 border-t border-hairline" />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setSecurityMenuOpen(false);
+                          await publishDataPayload({ type: "end_meeting", from: localName });
+                          await callHostApi({ action: "end_meeting" });
+                          onLeave();
+                        }}
+                        className="flex w-full items-center justify-center rounded-[8px] bg-danger-soft py-2 font-medium text-danger cursor-pointer"
+                      >
+                        End meeting for all
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={copyInvite}
-            className="glass-control inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium text-studio-secondary hover:text-studio-text cursor-pointer"
+            onClick={async () => {
+              const publicUrl = `${window.location.origin}/room/${session.parentRoom}${
+                session.mode === "webinar" ? "?mode=webinar" : ""
+              }`;
+              await navigator.clipboard.writeText(publicUrl);
+              studioSound.play("click");
+              setCopied(true);
+              notify(
+                session.policy?.hasPasscode
+                  ? "Public link copied (guests will be prompted for passcode)."
+                  : "Public meeting link copied."
+              );
+              window.setTimeout(() => setCopied(false), 1800);
+            }}
+            className="glass-control inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-medium cursor-pointer"
           >
-            {copied ? (
-              <Check className="h-3.5 w-3.5 text-signal" strokeWidth={1.8} />
-            ) : (
-              <Copy className="h-3.5 w-3.5" strokeWidth={1.6} />
-            )}
+            {copied ? <Check className="h-3.5 w-3.5 text-signal" /> : <Copy className="h-3.5 w-3.5" />}
             <span className="hidden sm:inline">{copied ? "Copied" : "Invite"}</span>
           </button>
 
@@ -1069,24 +1607,19 @@ function ActiveMeetingRoom({
               setRenameDraft(localName);
               setSettingsOpen(true);
             }}
-            aria-label="Rename and personalize"
-            title="Personalize & settings"
-            className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-studio-secondary hover:text-studio-text cursor-pointer"
+            aria-label="Personalize and device settings"
+            className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] cursor-pointer"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.7} />
           </button>
 
           <button
             type="button"
-            onClick={() =>
-              setDrawer((prev) => (prev === "participants" ? null : "participants"))
-            }
+            onClick={() => setDrawer((prev) => (prev === "people" ? null : "people"))}
             aria-label="Toggle participants panel"
             className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 font-mono text-[12px] tabular-nums cursor-pointer transition-colors",
-              drawer === "participants"
-                ? "bg-studio-raised text-studio-text shadow-[inset_0_0_0_1px_rgba(45,212,191,0.4)]"
-                : "glass-control text-studio-secondary hover:text-studio-text"
+              "inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 font-mono text-[12px] cursor-pointer",
+              drawer === "people" ? "bg-signal-dim text-signal" : "glass-control"
             )}
           >
             <Users className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -1095,31 +1628,114 @@ function ActiveMeetingRoom({
         </div>
       </header>
 
-      {/* Main Stage + Optional Drawer */}
+      {/* Main Stage + Right Tools Drawer */}
       <div className="relative flex flex-1 overflow-hidden">
         <main className="relative flex flex-1 flex-col overflow-hidden p-3 sm:p-4 studio-dot-grid">
-          {connectionError ? (
-            <div className="m-auto max-w-[440px] rounded-[16px] glass-panel p-6 text-center">
-              <h1 className="text-[18px] font-medium text-studio-text">
-                Connection unavailable
-              </h1>
-              <p className="mt-2 text-[14px] text-studio-secondary">
-                {connectionError}
-              </p>
+          {/* Floating Active-Speaker Avatar Pill (works across grid pages, screen share & whiteboard) */}
+          <AnimatePresence>
+            {activeSpeakerParticipants.length > 0 && !connectionError && (
+              <motion.div
+                initial={{ opacity: 0, y: -10, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -10, scale: 0.96 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="pointer-events-none fixed left-1/2 top-[68px] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full glass-panel-strong py-1.5 pl-2 pr-3.5 shadow-[inset_0_0_0_1px_var(--accent-signal-border),0_12px_32px_rgba(0,0,0,0.4)]"
+              >
+                <div className="flex -space-x-2">
+                  {activeSpeakerParticipants.slice(0, 3).map((sp) => {
+                    const isLocalSp = sp instanceof LocalParticipant;
+                    const spName = isLocalSp ? localName : nameOverrides[sp.identity] || sp.name || sp.identity;
+                    return (
+                      <UserAvatar
+                        key={sp.identity}
+                        name={spName}
+                        src={avatarUrls[sp.identity]}
+                        color={isLocalSp ? myAvatarColor : avatarColors[sp.identity]}
+                        size="xs"
+                        speaking
+                      />
+                    );
+                  })}
+                </div>
+                <span className="max-w-[200px] truncate text-[12px] font-medium text-studio-text">
+                  {(() => {
+                    const first = activeSpeakerParticipants[0];
+                    const isLocalFirst = first instanceof LocalParticipant;
+                    const firstName = isLocalFirst
+                      ? localName
+                      : nameOverrides[first.identity] || first.name || first.identity;
+                    return activeSpeakerParticipants.length > 1
+                      ? `${firstName} +${activeSpeakerParticipants.length - 1} speaking`
+                      : `${firstName} is speaking`;
+                  })()}
+                </span>
+                <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
+                  <span className="w-[2px] h-2 rounded-full bg-signal animate-pulse" />
+                  <span className="w-[2px] h-3 rounded-full bg-signal animate-pulse [animation-delay:120ms]" />
+                  <span className="w-[2px] h-1.5 rounded-full bg-signal animate-pulse [animation-delay:240ms]" />
+                </span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {unmutePromptFrom && (
+            <div className="mb-3 mx-auto flex flex-wrap items-center gap-3 rounded-[12px] glass-panel-strong px-4 py-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">
+              <span>
+                <strong className="text-signal">{unmutePromptFrom}</strong> asked everyone to unmute.
+              </span>
               <button
                 type="button"
-                onClick={onLeave}
-                className="mt-5 inline-flex h-10 items-center justify-center rounded-[9px] bg-studio-text px-4 text-[13px] font-medium text-studio-deep cursor-pointer"
+                onClick={() => void toggleMic()}
+                className="rounded-[7px] bg-studio-text px-3 py-1 text-[12px] font-medium text-studio-deep cursor-pointer"
               >
-                Return home
+                Unmute now
               </button>
+              <button
+                type="button"
+                onClick={() => setUnmutePromptFrom(null)}
+                className="text-studio-muted hover:text-studio-text text-[12px] cursor-pointer"
+              >
+                Stay muted
+              </button>
+            </div>
+          )}
+
+          {connectionError ? (
+            <div className="m-auto max-w-[460px] rounded-[18px] glass-panel-strong p-6 text-center space-y-4">
+              <h1 className="text-[19px] font-medium">Connection interrupted</h1>
+              <p className="text-[13.5px] leading-[1.6] text-studio-secondary">
+                {connectionError}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setConnectAttempt((a) => a + 1)}
+                  className="inline-flex h-10 items-center gap-2 rounded-[9px] bg-studio-text px-4 text-[13px] font-medium text-studio-deep cursor-pointer"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Retry connection
+                </button>
+                <button
+                  type="button"
+                  onClick={onLeave}
+                  className="glass-control inline-flex h-10 items-center rounded-[9px] px-4 text-[13px] cursor-pointer"
+                >
+                  Return home
+                </button>
+              </div>
             </div>
           ) : whiteboardOpen ? (
             <div className="grid h-full gap-3 lg:grid-cols-[1fr_240px]">
               <WhiteboardOverlay
                 strokes={strokes}
-                onStroke={handleBoardStroke}
-                onClear={handleBoardClear}
+                onStroke={(stroke) => {
+                  setStrokes((prev) => [...prev.slice(-1500), stroke]);
+                  void publishDataPayload({ type: "wb_stroke", stroke });
+                }}
+                onClear={() => {
+                  setStrokes([]);
+                  void publishDataPayload({ type: "wb_clear" });
+                }}
                 onClose={() => setWhiteboardOpen(false)}
               />
               <div className="hidden lg:flex flex-col gap-2.5 overflow-y-auto studio-scroll">
@@ -1130,6 +1746,10 @@ function ActiveMeetingRoom({
                     isLocal={p instanceof LocalParticipant}
                     isSpeaking={activeSpeakers.has(p.identity)}
                     handRaised={raisedHands.has(p.identity)}
+                    avatarUrl={avatarUrls[p.identity]}
+                    avatarColor={p instanceof LocalParticipant ? myAvatarColor : avatarColors[p.identity]}
+                    displayNameOverride={p instanceof LocalParticipant ? localName : nameOverrides[p.identity]}
+                    isCoHost={coHostIds.has(p.identity)}
                   />
                 ))}
               </div>
@@ -1145,6 +1765,9 @@ function ActiveMeetingRoom({
                       isLocal={p instanceof LocalParticipant}
                       isSpeaking={activeSpeakers.has(p.identity)}
                       handRaised={raisedHands.has(p.identity)}
+                      avatarUrl={avatarUrls[p.identity]}
+                      avatarColor={p instanceof LocalParticipant ? myAvatarColor : avatarColors[p.identity]}
+                      displayNameOverride={p instanceof LocalParticipant ? localName : nameOverrides[p.identity]}
                     />
                   </div>
                 ))}
@@ -1164,8 +1787,12 @@ function ActiveMeetingRoom({
                       handRaised={raisedHands.has(p.identity)}
                       displayNameOverride={isLocal ? localName : nameOverrides[p.identity]}
                       avatarColor={isLocal ? myAvatarColor : avatarColors[p.identity]}
-                      mirrorVideo={mirrorVideo}
+                      avatarUrl={avatarUrls[p.identity]}
+                      isCoHost={coHostIds.has(p.identity)}
+                      mirrorVideo={devPrefs.mirrorVideo}
                       videoFilter={isLocal ? videoFilter : "none"}
+                      virtualBg={isLocal ? devPrefs.virtualBg : bgOverrides[p.identity] || "none"}
+                      overlay={isLocal ? videoOverlay : overlayOverrides[p.identity] || "none"}
                       pinned={pinnedId === p.identity}
                       onTogglePin={() =>
                         setPinnedId((prev) => (prev === p.identity ? null : p.identity))
@@ -1182,9 +1809,8 @@ function ActiveMeetingRoom({
                     disabled={safePage === 0}
                     onClick={() => setPage((p) => Math.max(0, p - 1))}
                     className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] disabled:opacity-40 cursor-pointer"
-                    aria-label="Previous participant page"
                   >
-                    <ChevronLeft className="h-4 w-4" strokeWidth={1.6} />
+                    <ChevronLeft className="h-4 w-4" />
                   </button>
                   <span className="font-mono text-[12px] tabular-nums text-studio-secondary">
                     Page {safePage + 1} / {totalPages}
@@ -1194,16 +1820,15 @@ function ActiveMeetingRoom({
                     disabled={safePage >= totalPages - 1}
                     onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
                     className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] disabled:opacity-40 cursor-pointer"
-                    aria-label="Next participant page"
                   >
-                    <ChevronRight className="h-4 w-4" strokeWidth={1.6} />
+                    <ChevronRight className="h-4 w-4" />
                   </button>
                 </div>
               )}
             </div>
           )}
 
-          {/* Live Captions Bar */}
+          {/* Live Captions Overlay */}
           {activeCaption && (
             <div className="pointer-events-none fixed bottom-24 left-1/2 z-30 max-w-[680px] -translate-x-1/2 px-4">
               <div className="rounded-[10px] glass-panel-strong px-4 py-2 text-center text-[13px]">
@@ -1213,193 +1838,18 @@ function ActiveMeetingRoom({
             </div>
           )}
 
-          {/* Phase 3 Notice Toast */}
-          {phase3Notice && (
-            <div className="fixed left-1/2 top-16 z-40 -translate-x-1/2 rounded-[10px] glass-panel-strong px-4 py-2 text-[12.5px] text-amber shadow-[inset_0_0_0_1px_rgba(245,185,66,0.35)]">
-              <div className="flex items-center gap-3">
-                <span>{phase3Notice}</span>
-                <button
-                  type="button"
-                  onClick={() => setPhase3Notice(null)}
-                  className="text-studio-muted hover:text-studio-text cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+          {/* In-room Toast Notification */}
+          {toast && (
+            <div
+              role="status"
+              className="fixed left-1/2 top-16 z-40 -translate-x-1/2 rounded-[10px] glass-panel-strong px-4 py-2 text-[12.5px] text-studio-text shadow-[inset_0_0_0_1px_var(--accent-signal-border)]"
+            >
+              {toast}
             </div>
           )}
 
-          {/* Personalization & Rename Modal */}
-          <AnimatePresence>
-            {settingsOpen && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-              >
-                <form
-                  onSubmit={applyPersonalization}
-                  className="w-full max-w-[420px] rounded-[16px] glass-panel-strong p-6 space-y-5"
-                >
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-mono text-[11px] text-signal">Personalize</p>
-                      <h2 className="text-[18px] font-medium text-studio-text">
-                        Identity &amp; camera
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSettingsOpen(false)}
-                      className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] cursor-pointer"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="rename-input"
-                      className="block text-[13px] font-medium text-studio-secondary"
-                    >
-                      Display name (visible to everyone)
-                    </label>
-                    <input
-                      id="rename-input"
-                      type="text"
-                      required
-                      maxLength={64}
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/80 px-3 text-[13.5px] text-studio-text shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)]"
-                    />
-                  </div>
-
-                  <div>
-                    <span className="block text-[13px] font-medium text-studio-secondary">
-                      Avatar studio tone
-                    </span>
-                    <div className="mt-2 flex items-center gap-2.5">
-                      {AVATAR_SWATCHES.map((sw) => (
-                        <button
-                          key={sw}
-                          type="button"
-                          aria-label={`Select avatar tone ${sw}`}
-                          onClick={() => setMyAvatarColor(sw)}
-                          className={cn(
-                            "h-8 w-8 rounded-full cursor-pointer transition-transform",
-                            myAvatarColor === sw &&
-                              "ring-2 ring-signal ring-offset-2 ring-offset-studio-bg scale-105"
-                          )}
-                          style={{ backgroundColor: sw }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <span className="block text-[13px] font-medium text-studio-secondary">
-                      Camera look
-                    </span>
-                    <div className="mt-2 grid grid-cols-3 gap-2">
-                      {(["none", "soft", "mono"] as const).map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setVideoFilter(preset)}
-                          className={cn(
-                            "h-9 rounded-[8px] text-[12px] font-medium capitalize cursor-pointer",
-                            videoFilter === preset
-                              ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_rgba(45,212,191,0.45)]"
-                              : "bg-studio-deep/70 text-studio-muted shadow-[inset_0_0_0_1px_rgba(237,241,247,0.08)]"
-                          )}
-                        >
-                          {preset}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2.5 text-[13px] text-studio-secondary cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={mirrorVideo}
-                      onChange={(e) => setMirrorVideo(e.target.checked)}
-                      className="h-4 w-4 rounded accent-[#2dd4bf]"
-                    />
-                    <span>Mirror my camera preview</span>
-                  </label>
-
-                  <div className="flex items-center justify-between border-t border-hairline pt-4">
-                    <span className="text-[13px] font-medium text-studio-secondary">
-                      Appearance theme
-                    </span>
-                    <ThemeToggle showLabel />
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="h-10 w-full rounded-[9px] bg-studio-text text-[13.5px] font-medium text-studio-deep hover:bg-white cursor-pointer"
-                  >
-                    Save &amp; apply
-                  </button>
-                </form>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* AI Meeting Summary Modal */}
-          <AnimatePresence>
-            {summary && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-              >
-                <div className="w-full max-w-[540px] rounded-[16px] glass-panel-strong p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-mono text-[11px] text-signal">
-                        AI Summary · {summary.provider}
-                      </p>
-                      <h2 className="text-[18px] font-medium text-studio-text">
-                        Meeting notes
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSummary(null)}
-                      className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] cursor-pointer"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <p className="text-[14px] text-studio-secondary">{summary.overview}</p>
-                  <div>
-                    <h3 className="text-[12.5px] font-medium text-studio-text">Highlights</h3>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] text-studio-secondary">
-                      {summary.highlights.map((h, i) => (
-                        <li key={i}>{h}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <h3 className="text-[12.5px] font-medium text-studio-text">Action items</h3>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] text-studio-secondary">
-                      {summary.actionItems.map((a, i) => (
-                        <li key={i}>{a}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Floating live reactions */}
-          <div className="pointer-events-none fixed bottom-24 left-6 z-30 flex flex-col gap-2">
+          {/* Floating Reactions */}
+          <div className="pointer-events-none fixed bottom-24 left-5 z-30 flex flex-col gap-2">
             <AnimatePresence>
               {reactions.map((r) => (
                 <motion.div
@@ -1410,7 +1860,7 @@ function ActiveMeetingRoom({
                   transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                   className="inline-flex items-center gap-2 rounded-[10px] glass-panel px-3 py-1.5 text-[13px]"
                 >
-                  <span aria-hidden="true">{r.symbol}</span>
+                  <span>{r.symbol}</span>
                   <span className="text-studio-secondary">{r.sender}</span>
                 </motion.div>
               ))}
@@ -1418,378 +1868,788 @@ function ActiveMeetingRoom({
           </div>
         </main>
 
-        {/* Right Side Drawer: Chat or Participants */}
-        <AnimatePresence>
-          {drawer && (
-            <motion.aside
-              initial={{ x: 320, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: 320, opacity: 0 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className="flex h-full w-full max-w-[320px] shrink-0 flex-col border-l border-hairline bg-studio-bg/92 backdrop-blur-xl max-md:fixed max-md:inset-y-14 max-md:right-0 max-md:z-30"
-            >
-              <div className="flex h-12 items-center justify-between border-b border-hairline px-4">
-                <span className="text-[13.5px] font-medium text-studio-text">
-                  {drawer === "chat"
-                    ? "In-call chat"
-                    : `Participants (${participants.length})`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDrawer(null)}
-                  aria-label="Close panel"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-studio-muted hover:bg-studio-raised hover:text-studio-text cursor-pointer"
-                >
-                  <X className="h-4 w-4" strokeWidth={1.6} />
-                </button>
-              </div>
-
-              {drawer === "chat" ? (
-                <>
-                  <div className="flex-1 space-y-3 overflow-y-auto p-4 studio-scroll">
-                    {messages.length === 0 ? (
-                      <p className="text-[13px] text-studio-muted">
-                        Messages are visible only to people currently in the room.
-                      </p>
-                    ) : (
-                      messages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={cn(
-                            "rounded-[10px] p-3 text-[13px]",
-                            m.self
-                              ? "bg-studio-raised/85 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.25)]"
-                              : "bg-studio-surface/80 shadow-[inset_0_0_0_1px_rgba(237,241,247,0.07)]"
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-studio-muted">
-                            <span className="font-medium text-studio-secondary">
-                              {m.self ? "You" : m.sender}
-                            </span>
-                            <span className="font-mono tabular-nums">
-                              {new Date(m.timestamp).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </span>
-                          </div>
-                          <p className="mt-1 whitespace-pre-wrap break-words text-studio-text">
-                            {m.text}
-                          </p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                  <form
-                    onSubmit={sendChat}
-                    className="flex items-center gap-2 border-t border-hairline p-3"
-                  >
-                    <label htmlFor="chat-input" className="sr-only">
-                      Send a message
-                    </label>
-                    <input
-                      id="chat-input"
-                      type="text"
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      placeholder="Write a message"
-                      className="h-9 flex-1 rounded-[8px] bg-studio-deep/80 px-3 text-[13px] text-studio-text placeholder:text-studio-muted shadow-[inset_0_0_0_1px_rgba(237,241,247,0.09)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.65)]"
-                    />
-                    <button
-                      type="submit"
-                      aria-label="Send message"
-                      disabled={!draft.trim()}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] bg-studio-text text-studio-deep disabled:opacity-40 cursor-pointer"
-                    >
-                      <Send className="h-3.5 w-3.5" strokeWidth={1.8} />
-                    </button>
-                  </form>
-                </>
-              ) : (
-                <div className="flex-1 space-y-2 overflow-y-auto p-3 studio-scroll">
-                  {session.role === "host" && waitingQueue.length > 0 && (
-                    <div className="mb-3 rounded-[10px] bg-studio-deep/75 p-2.5 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.3)]">
-                      <p className="px-1 font-mono text-[11px] text-signal">
-                        Waiting room ({waitingQueue.length})
-                      </p>
-                      <div className="mt-2 space-y-1.5">
-                        {waitingQueue.map((entry) => (
-                          <div
-                            key={entry.id}
-                            className="flex items-center justify-between gap-2 rounded-[8px] bg-studio-raised/70 px-2.5 py-1.5"
-                          >
-                            <span className="truncate text-[12.5px] text-studio-text">
-                              {entry.name}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleWaitingDecision(entry.id, "admitted")}
-                                className="rounded-[6px] bg-signal-dim px-2 py-0.5 text-[11px] font-medium text-signal cursor-pointer"
-                              >
-                                Admit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleWaitingDecision(entry.id, "denied")}
-                                className="rounded-[6px] bg-danger-soft px-2 py-0.5 text-[11px] font-medium text-danger cursor-pointer"
-                              >
-                                Deny
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {participants.map((p) => {
-                    const pName = p.name || p.identity;
-                    const isLocal = p instanceof LocalParticipant;
-                    const pHand = raisedHands.has(p.identity);
-                    return (
-                      <div
-                        key={p.identity}
-                        className="flex items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 hover:bg-studio-raised/60"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-studio-raised text-[11px] font-medium text-studio-text">
-                            {getInitials(pName)}
-                          </span>
-                          <span className="truncate text-[13px] text-studio-text">
-                            {pName} {isLocal ? "(You)" : ""}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {pHand && (
-                            <Hand className="h-3.5 w-3.5 text-amber" strokeWidth={1.7} />
-                          )}
-                          {p.isMicrophoneEnabled ? (
-                            <Mic className="h-3.5 w-3.5 text-studio-secondary" strokeWidth={1.7} />
-                          ) : (
-                            <MicOff className="h-3.5 w-3.5 text-danger" strokeWidth={1.7} />
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </motion.aside>
-          )}
-        </AnimatePresence>
+        {/* Full Tools Drawer */}
+        {drawer && (
+          <RoomToolsDrawer
+            drawer={drawer}
+            setDrawer={setDrawer}
+            room={session.room}
+            parentRoom={session.parentRoom}
+            isModerator={isModerator}
+            role={myRole}
+            localIdentity={localIdentity}
+            participants={participants}
+            nameOverrides={nameOverrides}
+            avatarUrls={avatarUrls}
+            avatarColors={avatarColors}
+            activeSpeakers={activeSpeakers}
+            coHostIds={coHostIds}
+            raisedHands={raisedHands}
+            pinnedId={pinnedId}
+            waitingQueue={waitingQueue}
+            messages={messages}
+            dmTargetId={dmTargetId}
+            setDmTargetId={setDmTargetId}
+            allowFileSharing={session.policy?.allowFileSharing ?? true}
+            notes={notes}
+            onNotesChange={(next) => {
+              setNotes(next);
+              void publishDataPayload({ type: "notes_sync", notes: next });
+            }}
+            onSendChat={async (text, file) => {
+              const target = dmTargetId
+                ? participants.find((p) => p.identity === dmTargetId)
+                : null;
+              const targetName = target
+                ? nameOverrides[target.identity] || target.name || target.identity
+                : null;
+              const msg: ChatMessage = {
+                id: crypto.randomUUID(),
+                sender: localName,
+                senderId: localIdentity,
+                targetId: dmTargetId,
+                targetName,
+                text,
+                timestamp: Date.now(),
+                self: true,
+                file,
+              };
+              setMessages((prev) => [...prev, msg]);
+              studioSound.play("click");
+              await publishDataPayload({
+                type: "chat",
+                id: msg.id,
+                sender: msg.sender,
+                senderId: msg.senderId,
+                targetId: msg.targetId,
+                targetName: msg.targetName,
+                text: msg.text,
+                timestamp: msg.timestamp,
+                file,
+              });
+            }}
+            onWaitingDecision={async (entryId, status) => {
+              const res = await fetch(`/api/meetings/${session.parentRoom}/waiting`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ entryId, status }),
+              });
+              if (res.ok) {
+                setWaitingQueue((prev) => prev.filter((e) => e.id !== entryId));
+                studioSound.play("click");
+              }
+            }}
+            onMuteOne={async (identity) => {
+              await callHostApi({ action: "mute_one", identity });
+              await publishDataPayload({ type: "mute_request", targetId: identity, from: localName });
+            }}
+            onMuteAll={async () => {
+              await callHostApi({ action: "mute_all" });
+              await publishDataPayload({ type: "mute_request", targetId: null, from: localName });
+              notify("Muted all participants.");
+            }}
+            onRequestUnmute={async (identity) => {
+              await publishDataPayload({
+                type: "unmute_request",
+                targetId: identity,
+                from: localName,
+              });
+              notify("Unmute request sent.");
+            }}
+            onRequestUnmuteAll={async () => {
+              await publishDataPayload({
+                type: "unmute_request",
+                targetId: null,
+                from: localName,
+              });
+              notify("Asked all participants to unmute.");
+            }}
+            onLowerAllHands={async () => {
+              setRaisedHands(new Set());
+              setHandRaised(false);
+              await publishDataPayload({ type: "lower_all_hands" });
+            }}
+            onKick={async (identity) => {
+              await publishDataPayload({ type: "kick_notice", targetId: identity, from: localName });
+              await callHostApi({ action: "kick", identity });
+              notify("Participant removed from meeting.");
+            }}
+            onBan={async (identity, name) => {
+              await publishDataPayload({ type: "ban_notice", targetId: identity, from: localName });
+              const res = await callHostApi({ action: "ban", identity, name });
+              if (res.ok) {
+                notify(`${name} has been banned from this meeting.`);
+              } else {
+                const data = await res.json().catch(() => ({}));
+                notify(data.error || "Could not ban participant.");
+              }
+            }}
+            onPromoteSpeaker={async (identity) => {
+              await callHostApi({ action: "promote", identity });
+              notify("Participant promoted to speaker.");
+            }}
+            onDemoteSpeaker={async (identity) => {
+              await callHostApi({ action: "demote", identity });
+              notify("Participant moved to listener.");
+            }}
+            onToggleCoHost={async (identity) => {
+              const next = !coHostIds.has(identity);
+              setCoHostIds((prev) => {
+                const c = new Set(prev);
+                if (next) c.add(identity);
+                else c.delete(identity);
+                return c;
+              });
+              await publishDataPayload({ type: "cohost_update", identity, isCoHost: next });
+              studioSound.play("cohost");
+            }}
+            onTogglePin={(identity) =>
+              setPinnedId((prev) => (prev === identity ? null : identity))
+            }
+            transcript={transcript}
+            captionsOn={captionsOn}
+            onToggleCaptions={() => setCaptionsOn((v) => !v)}
+            onGenerateSummary={generateSummary}
+            summaryLoading={summaryLoading}
+            polls={polls}
+            onCreatePoll={async (question, options) => {
+              const poll: PollItem = {
+                id: crypto.randomUUID(),
+                question,
+                options: options.map((text, idx) => ({ id: `${idx}`, text, votes: [] })),
+                createdBy: localName,
+                closed: false,
+                createdAt: Date.now(),
+              };
+              setPolls((prev) => [poll, ...prev]);
+              studioSound.play("poll");
+              await publishDataPayload({ type: "poll_create", poll });
+            }}
+            onVotePoll={async (pollId, optionId) => {
+              setPolls((prev) =>
+                prev.map((poll) =>
+                  poll.id !== pollId
+                    ? poll
+                    : {
+                        ...poll,
+                        options: poll.options.map((o) => {
+                          const without = o.votes.filter((v) => v !== localIdentity);
+                          return o.id === optionId
+                            ? { ...o, votes: [...without, localIdentity] }
+                            : { ...o, votes: without };
+                        }),
+                      }
+                )
+              );
+              await publishDataPayload({
+                type: "poll_vote",
+                pollId,
+                optionId,
+                voterId: localIdentity,
+              });
+            }}
+            onClosePoll={async (pollId) => {
+              setPolls((prev) =>
+                prev.map((p) => (p.id === pollId ? { ...p, closed: true } : p))
+              );
+              await publishDataPayload({ type: "poll_close", pollId });
+            }}
+            qaItems={qaItems}
+            onAskQuestion={async (text) => {
+              const item: QaItem = {
+                id: crypto.randomUUID(),
+                sender: localName,
+                text,
+                upvotes: [],
+                answered: false,
+                createdAt: Date.now(),
+              };
+              setQaItems((prev) => [item, ...prev]);
+              studioSound.play("qa");
+              await publishDataPayload({ type: "qa_create", item });
+            }}
+            onUpvoteQa={async (id) => {
+              setQaItems((prev) =>
+                prev.map((q) =>
+                  q.id !== id
+                    ? q
+                    : {
+                        ...q,
+                        upvotes: q.upvotes.includes(localIdentity)
+                          ? q.upvotes.filter((v) => v !== localIdentity)
+                          : [...q.upvotes, localIdentity],
+                      }
+                )
+              );
+              await publishDataPayload({ type: "qa_upvote", id, voterId: localIdentity });
+            }}
+            onAnswerQa={async (id) => {
+              setQaItems((prev) =>
+                prev.map((q) => (q.id === id ? { ...q, answered: !q.answered } : q))
+              );
+              await publishDataPayload({ type: "qa_answer", id });
+            }}
+            onDeleteQa={async (id) => {
+              setQaItems((prev) => prev.filter((q) => q.id !== id));
+              await publishDataPayload({ type: "qa_delete", id });
+            }}
+            breakoutRooms={breakoutRooms}
+            breakoutOpen={breakoutOpen}
+            inBreakout={inBreakout}
+            onCreateBreakouts={async (count) => {
+              const rooms: BreakoutRoom[] = Array.from({ length: count }).map((_, i) => ({
+                id: i + 1,
+                name: `Room ${i + 1}`,
+                slug: `${session.parentRoom}-bo-${i + 1}`,
+                members: [],
+              }));
+              participants.forEach((p, idx) => {
+                rooms[idx % count].members.push(p.identity);
+              });
+              setBreakoutRooms(rooms);
+              setBreakoutOpen(false);
+              await publishDataPayload({ type: "breakout_state", rooms, open: false });
+              notify(`Created ${count} breakout rooms.`);
+            }}
+            onToggleBreakoutOpen={async (open) => {
+              setBreakoutOpen(open);
+              await publishDataPayload({
+                type: "breakout_state",
+                rooms: breakoutRooms,
+                open,
+                announcement: open ? "Breakout rooms are now open!" : "Breakout rooms closing.",
+              });
+            }}
+            onBroadcastBreakout={async (msg) => {
+              await publishDataPayload({
+                type: "breakout_state",
+                rooms: breakoutRooms,
+                open: breakoutOpen,
+                announcement: msg,
+              });
+            }}
+            onJoinBreakout={(slug) => onSwitchRoom(slug)}
+            onLeaveBreakout={() => onSwitchRoom(session.parentRoom)}
+            onPlaySoundFx={async (sound: StudioSound) => {
+              studioSound.play(sound);
+              await publishDataPayload({ type: "sound_fx", sound, sender: localName });
+            }}
+          />
+        )}
       </div>
 
-      {/* Bottom Floating Glass Control Dock */}
-      <footer className="relative z-20 flex min-h-[70px] shrink-0 items-center justify-center border-t border-hairline bg-studio-bg/90 px-2 pt-2 pb-safe backdrop-blur-xl sm:h-[72px] sm:px-3 sm:py-0">
-        <div className="relative flex max-w-full items-center gap-1.5 overflow-x-auto px-1 py-1 sm:gap-2 sm:overflow-visible">
+      {/* Redesigned Floating Acoustic Glass Control Dock */}
+      <footer className="relative z-20 flex shrink-0 items-center justify-center px-2 pt-1.5 pb-safe sm:px-4 sm:pb-4">
+        <div className="relative flex max-w-full items-center gap-1.5 overflow-x-auto rounded-2xl glass-panel-strong px-2.5 py-2 sm:gap-2 sm:overflow-visible sm:px-3.5 sm:py-2.5 shadow-[0_20px_50px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.14)]">
+          {/* Media Controls Group */}
           {canPublish && (
-            <>
+            <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-studio-deep/55 p-1">
               <button
                 type="button"
-                onClick={toggleMic}
-                aria-label={micOn ? "Mute microphone (M)" : "Unmute microphone (M)"}
+                onClick={() => void toggleMic()}
+                aria-label={micOn ? "Mute microphone" : "Unmute microphone"}
                 title="Microphone (M)"
                 className={cn(
-                  "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] cursor-pointer transition-colors sm:h-11 sm:w-11 sm:rounded-[11px]",
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
                   micOn
-                    ? "glass-control text-studio-text"
-                    : "bg-danger-soft text-danger shadow-[inset_0_0_0_1px_rgba(229,72,77,0.4)]"
+                    ? "bg-studio-raised text-studio-text hover:bg-studio-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                    : "bg-danger text-white shadow-[0_4px_14px_rgba(229,72,77,0.4)]"
                 )}
               >
-                {micOn ? (
-                  <Mic className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-                ) : (
-                  <MicOff className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-                )}
+                {micOn ? <Mic className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <MicOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
               </button>
 
               <button
                 type="button"
-                onClick={toggleCam}
-                aria-label={camOn ? "Turn off camera (V)" : "Turn on camera (V)"}
+                onClick={() => void toggleCam()}
+                aria-label={camOn ? "Turn off camera" : "Turn on camera"}
                 title="Camera (V)"
                 className={cn(
-                  "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] cursor-pointer transition-colors sm:h-11 sm:w-11 sm:rounded-[11px]",
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
                   camOn
-                    ? "glass-control text-studio-text"
-                    : "bg-danger-soft text-danger shadow-[inset_0_0_0_1px_rgba(229,72,77,0.4)]"
+                    ? "bg-studio-raised text-studio-text hover:bg-studio-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                    : "bg-danger text-white shadow-[0_4px_14px_rgba(229,72,77,0.4)]"
                 )}
               >
-                {camOn ? (
-                  <Video className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-                ) : (
-                  <VideoOff className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-                )}
+                {camOn ? <Video className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <VideoOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
               </button>
 
               <button
                 type="button"
-                onClick={toggleScreen}
-                aria-label={screenOn ? "Stop sharing screen (S)" : "Share screen (S)"}
-                title="Share screen (S)"
+                onClick={() => void toggleScreen()}
+                aria-label="Share screen"
+                title="Share screen, window or tab (S)"
                 className={cn(
-                  "hidden sm:inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[11px] cursor-pointer transition-colors",
+                  "hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
                   screenOn
-                    ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_rgba(45,212,191,0.45)]"
-                    : "glass-control text-studio-text"
+                    ? "bg-signal text-studio-deep shadow-[0_4px_14px_rgba(45,212,191,0.35)]"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
                 )}
               >
-                <MonitorUp className="h-4.5 w-4.5" strokeWidth={1.7} />
+                <MonitorUp className="h-[18px] w-[18px]" strokeWidth={1.8} />
               </button>
-            </>
+            </div>
           )}
 
-          <button
-            type="button"
-            onClick={toggleHand}
-            aria-label={handRaised ? "Lower hand (H)" : "Raise hand (H)"}
-            title="Raise hand (H)"
-            className={cn(
-              "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] cursor-pointer transition-colors sm:h-11 sm:w-11 sm:rounded-[11px]",
-              handRaised
-                ? "bg-amber/15 text-amber shadow-[inset_0_0_0_1px_rgba(245,185,66,0.4)]"
-                : "glass-control text-studio-text"
-            )}
-          >
-            <Hand className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-          </button>
-
-          <div className="relative shrink-0">
+          {/* Collaboration & FX Group */}
+          <div className="flex shrink-0 items-center gap-1 rounded-xl bg-studio-deep/40 p-1">
             <button
               type="button"
-              onClick={() => setShowReactionPicker((v) => !v)}
-              aria-label="Send reaction"
-              title="Reactions"
-              className="glass-control inline-flex h-10 w-10 items-center justify-center rounded-[10px] text-studio-text cursor-pointer sm:h-11 sm:w-11 sm:rounded-[11px]"
+              onClick={() => void toggleHand()}
+              aria-label="Raise hand"
+              title="Raise hand (H)"
+              className={cn(
+                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                handRaised
+                  ? "bg-amber text-studio-deep"
+                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+              )}
             >
-              <Smile className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
+              <Hand className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </button>
 
-            <AnimatePresence>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSoundboardPop(false);
+                  setShowReactionPicker((v) => !v);
+                }}
+                aria-label="Reactions"
+                title="Emoji Reactions"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  showReactionPicker
+                    ? "bg-studio-raised text-signal"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <Smile className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
               {showReactionPicker && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                  className="fixed bottom-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-[12px] glass-panel-strong p-1.5 sm:absolute sm:bottom-14"
-                >
+                <div className="fixed bottom-24 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-2xl glass-panel-strong p-1.5 sm:absolute sm:bottom-14">
                   {REACTION_SYMBOLS.map((sym) => (
                     <button
                       key={sym}
                       type="button"
-                      onClick={() => sendReaction(sym)}
-                      className="flex h-9 w-9 items-center justify-center rounded-[8px] text-[18px] transition-colors hover:bg-studio-raised cursor-pointer"
+                      onClick={() => void sendReaction(sym)}
+                      className="flex h-9 w-9 items-center justify-center rounded-[9px] text-[18px] hover:bg-studio-raised cursor-pointer"
                     >
                       {sym}
                     </button>
                   ))}
-                </motion.div>
+                </div>
               )}
-            </AnimatePresence>
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReactionPicker(false);
+                  setShowSoundboardPop((v) => !v);
+                }}
+                aria-label="Soundboard"
+                title="Soundboard FX"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  showSoundboardPop
+                    ? "bg-signal-dim text-signal"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <Volume2 className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+              {showSoundboardPop && (
+                <div className="fixed bottom-24 left-1/2 z-40 w-[236px] -translate-x-1/2 rounded-2xl glass-panel-strong p-2 sm:absolute sm:bottom-14">
+                  <p className="px-2 pb-1.5 font-mono text-[10px] uppercase tracking-wider text-studio-muted">
+                    Soundboard
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
+                    {(
+                      [
+                        { sound: "applause", label: "Applause" },
+                        { sound: "ding", label: "Bell Ding" },
+                        { sound: "fanfare", label: "Celebrate" },
+                        { sound: "notification", label: "Chime" },
+                        { sound: "poll", label: "Poll Cue" },
+                        { sound: "alert", label: "Attention" },
+                      ] as const
+                    ).map((fx) => (
+                      <button
+                        key={fx.sound}
+                        type="button"
+                        onClick={async () => {
+                          studioSound.play(fx.sound);
+                          await publishDataPayload({
+                            type: "sound_fx",
+                            sound: fx.sound,
+                            sender: localName,
+                          });
+                        }}
+                        className="glass-control h-8 rounded-[8px] px-2 font-medium cursor-pointer"
+                      >
+                        {fx.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setWhiteboardOpen((v) => !v)}
+              aria-label="Whiteboard"
+              title="Collaborative Whiteboard"
+              className={cn(
+                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                whiteboardOpen
+                  ? "bg-signal-dim text-signal"
+                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+              )}
+            >
+              <PenTool className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDrawer((d) => (d === "transcript" ? null : "transcript"))}
+              aria-label="Captions and Transcript"
+              title="Live Captions & Transcript"
+              className={cn(
+                "hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                captionsOn || drawer === "transcript"
+                  ? "bg-signal-dim text-signal"
+                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+              )}
+            >
+              <Subtitles className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDrawer((d) => (d === "polls" ? null : "polls"))}
+              aria-label="Polls Q&A and Breakouts"
+              title="Polls, Q&A & Breakout Rooms"
+              className={cn(
+                "hidden md:inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                drawer === "polls" || drawer === "qa" || drawer === "breakout"
+                  ? "bg-signal-dim text-signal"
+                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+              )}
+            >
+              <BarChart3 className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            </button>
+
+            <div className="relative hidden sm:block">
+              <button
+                type="button"
+                onClick={() => setRecordMenuOpen((v) => !v)}
+                aria-label="Recording options"
+                title="Record locally or to Backblaze B2"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  cloudRecording || localRecording
+                    ? "bg-danger/20 text-danger"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <Circle
+                  className={cn("h-4 w-4", (cloudRecording || localRecording) && "fill-current animate-pulse")}
+                />
+              </button>
+              {recordMenuOpen && (
+                <div className="absolute bottom-14 left-1/2 z-40 w-[210px] -translate-x-1/2 rounded-xl glass-panel-strong p-1.5 space-y-1 text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={() => void toggleLocalRecording()}
+                    className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 hover:bg-studio-raised cursor-pointer"
+                  >
+                    <span>{localRecording ? "Stop local save" : "Record to device"}</span>
+                    <Download className="h-3.5 w-3.5 text-signal" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleCloudRecording()}
+                    className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 hover:bg-studio-raised cursor-pointer"
+                  >
+                    <span>{cloudRecording ? "Stop B2 cloud" : "Record to B2 cloud"}</span>
+                    <Circle className="h-3.5 w-3.5 text-danger" />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              studioSound.play("click");
-              setWhiteboardOpen((v) => !v);
-            }}
-            aria-label="Toggle collaborative whiteboard"
-            title="Whiteboard"
-            className={cn(
-              "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] cursor-pointer transition-colors sm:h-11 sm:w-11 sm:rounded-[11px]",
-              whiteboardOpen
-                ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_rgba(45,212,191,0.45)]"
-                : "glass-control text-studio-text"
-            )}
-          >
-            <PenTool className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-          </button>
+          {/* Right Panel & Leave Group */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setDrawer((prev) => {
+                  const next = prev === "chat" ? null : "chat";
+                  if (next === "chat") setUnreadChat(0);
+                  return next;
+                });
+              }}
+              aria-label="Chat"
+              title="Chat & DMs (C)"
+              className={cn(
+                "relative inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                drawer === "chat"
+                  ? "bg-signal-dim text-signal"
+                  : "bg-studio-raised/80 text-studio-secondary hover:text-studio-text"
+              )}
+            >
+              <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              {unreadChat > 0 && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-signal" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              studioSound.play("click");
-              setCaptionsOn((v) => !v);
-            }}
-            aria-label="Toggle live captions"
-            title="Live captions"
-            className={cn(
-              "hidden sm:inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[11px] cursor-pointer transition-colors",
-              captionsOn
-                ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_rgba(45,212,191,0.45)]"
-                : "glass-control text-studio-text"
-            )}
-          >
-            <Subtitles className="h-4.5 w-4.5" strokeWidth={1.7} />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleRecording}
-            aria-label={recording ? "Stop recording" : "Start cloud recording"}
-            title={recording ? "Stop recording" : "Record"}
-            className={cn(
-              "hidden md:inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[11px] cursor-pointer transition-colors",
-              recording
-                ? "bg-danger-soft text-danger shadow-[inset_0_0_0_1px_rgba(229,72,77,0.45)]"
-                : "glass-control text-studio-text"
-            )}
-          >
-            <Circle className={cn("h-4 w-4", recording && "fill-current")} strokeWidth={1.8} />
-          </button>
-
-          <button
-            type="button"
-            onClick={generateSummary}
-            disabled={summaryLoading}
-            aria-label="Generate AI meeting summary"
-            title="AI summary"
-            className="hidden md:inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[11px] glass-control text-studio-text disabled:opacity-50 cursor-pointer"
-          >
-            <FileText className="h-4.5 w-4.5" strokeWidth={1.7} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setDrawer((prev) => {
-                const next = prev === "chat" ? null : "chat";
-                if (next === "chat") setUnreadChat(0);
-                return next;
-              });
-            }}
-            aria-label="Toggle chat (C)"
-            title="Chat (C)"
-            className={cn(
-              "relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] cursor-pointer transition-colors sm:h-11 sm:w-11 sm:rounded-[11px]",
-              drawer === "chat"
-                ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_rgba(45,212,191,0.45)]"
-                : "glass-control text-studio-text"
-            )}
-          >
-            <MessageSquare className="h-4 w-4 sm:h-4.5 sm:w-4.5" strokeWidth={1.7} />
-            {unreadChat > 0 && (
-              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-signal" />
-            )}
-          </button>
-
-          <span className="mx-0.5 h-6 w-px shrink-0 bg-hairline sm:mx-1" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={onLeave}
-            aria-label="Leave meeting"
-            title="Leave room"
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-danger px-3 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#d53c41] active:scale-[0.98] cursor-pointer sm:h-11 sm:rounded-[11px] sm:px-4"
-          >
-            <PhoneOff className="h-4 w-4" strokeWidth={1.8} />
-            <span className="hidden sm:inline">Leave</span>
-          </button>
+            <button
+              type="button"
+              onClick={onLeave}
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-danger px-3.5 text-[13px] font-medium text-white shadow-[0_6px_20px_rgba(229,72,77,0.35)] hover:bg-[#d53c41] active:scale-[0.98] transition-all cursor-pointer sm:px-5"
+            >
+              <PhoneOff className="h-4 w-4" strokeWidth={1.9} />
+              <span className="hidden sm:inline">Leave</span>
+            </button>
+          </div>
         </div>
       </footer>
+
+      {/* Personalize & Audio/Video Settings Modal */}
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={applyPersonalization}
+            className="w-full max-w-[460px] rounded-[18px] glass-panel-strong p-6 space-y-4 max-h-[90dvh] overflow-y-auto studio-scroll"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-mono text-[11px] text-signal">Personalize &amp; AV</p>
+                <h2 className="text-[18px] font-medium">Identity, camera &amp; theme</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-studio-secondary">
+                Display name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={64}
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 text-[13.5px] shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+              />
+            </div>
+
+            <div>
+              <span className="block text-[12.5px] font-medium text-studio-secondary">
+                Avatar studio tone
+              </span>
+              <div className="mt-2 flex items-center gap-2.5">
+                {AVATAR_SWATCHES.map((sw) => (
+                  <button
+                    key={sw}
+                    type="button"
+                    onClick={() => setMyAvatarColor(sw)}
+                    className={cn(
+                      "h-8 w-8 rounded-full cursor-pointer",
+                      myAvatarColor === sw && "ring-2 ring-signal ring-offset-2 ring-offset-studio-bg"
+                    )}
+                    style={{ backgroundColor: sw }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-[12.5px] font-medium text-studio-secondary">
+                HD Resolution
+              </span>
+              <div className="mt-1.5 grid grid-cols-3 gap-2">
+                {(["360p", "720p", "1080p"] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setDevPrefs((p) => ({ ...p, resolution: r }))}
+                    className={cn(
+                      "h-9 rounded-[8px] font-mono text-[12px] cursor-pointer",
+                      devPrefs.resolution === r
+                        ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_var(--accent-signal-border)]"
+                        : "bg-studio-deep/70 text-studio-muted"
+                    )}
+                  >
+                    {RESOLUTION_MAP[r].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-[12.5px] font-medium text-studio-secondary">
+                Virtual background &amp; blur
+              </span>
+              <div className="mt-2 grid grid-cols-4 gap-2">
+                {VIRTUAL_BACKGROUNDS.map((bg) => (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => setDevPrefs((p) => ({ ...p, virtualBg: bg.id }))}
+                    className={cn(
+                      "rounded-[8px] p-1.5 text-[10.5px] cursor-pointer",
+                      devPrefs.virtualBg === bg.id
+                        ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_var(--accent-signal-border)]"
+                        : "bg-studio-deep/70 text-studio-muted"
+                    )}
+                  >
+                    <span
+                      className="block h-5 rounded-[4px] border border-hairline mb-1"
+                      style={{ background: bg.cssPreview }}
+                    />
+                    {bg.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-[12.5px] font-medium text-studio-secondary">
+                Studio overlay frame (visible to everyone)
+              </span>
+              <div className="mt-1.5 grid grid-cols-3 gap-2 sm:grid-cols-5">
+                {VIDEO_OVERLAYS.map((ov) => (
+                  <button
+                    key={ov.id}
+                    type="button"
+                    onClick={() => setVideoOverlay(ov.id)}
+                    className={cn(
+                      "h-8 rounded-[8px] text-[11px] font-medium cursor-pointer",
+                      videoOverlay === ov.id
+                        ? "bg-signal-dim text-signal shadow-[inset_0_0_0_1px_var(--accent-signal-border)]"
+                        : "bg-studio-deep/70 text-studio-muted"
+                    )}
+                  >
+                    {ov.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-[12.5px] font-medium text-studio-secondary">
+                Camera look
+              </span>
+              <div className="mt-1.5 grid grid-cols-3 gap-2">
+                {(["none", "soft", "mono"] as const).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setVideoFilter(preset)}
+                    className={cn(
+                      "h-9 rounded-[8px] text-[12px] capitalize cursor-pointer",
+                      videoFilter === preset
+                        ? "bg-signal-dim text-signal"
+                        : "bg-studio-deep/70 text-studio-muted"
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 text-[13px] text-studio-secondary">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>Mirror camera preview</span>
+                <input
+                  type="checkbox"
+                  checked={devPrefs.mirrorVideo}
+                  onChange={(e) =>
+                    setDevPrefs((p) => ({ ...p, mirrorVideo: e.target.checked }))
+                  }
+                  className="h-4 w-4 accent-[#2dd4bf]"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>Noise cancellation</span>
+                <input
+                  type="checkbox"
+                  checked={devPrefs.noiseCancellation}
+                  onChange={(e) =>
+                    setDevPrefs((p) => ({ ...p, noiseCancellation: e.target.checked }))
+                  }
+                  className="h-4 w-4 accent-[#2dd4bf]"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-hairline pt-3">
+              <span className="text-[13px] text-studio-secondary">Theme</span>
+              <ThemeToggle showLabel />
+            </div>
+
+            <button
+              type="submit"
+              className="h-10 w-full rounded-[9px] bg-studio-text text-[13.5px] font-medium text-studio-deep cursor-pointer"
+            >
+              Save &amp; apply
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* AI Summary Modal */}
+      {summary && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-[540px] rounded-[16px] glass-panel-strong p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-mono text-[11px] text-signal">
+                  AI Summary · {summary.provider} (saved to Dashboard)
+                </p>
+                <h2 className="text-[18px] font-medium">Meeting notes</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSummary(null)}
+                className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[14px] text-studio-secondary">{summary.overview}</p>
+            <div>
+              <h3 className="text-[12.5px] font-medium">Highlights</h3>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] text-studio-secondary">
+                {summary.highlights.map((h, i) => (
+                  <li key={i}>{h}</li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <h3 className="text-[12.5px] font-medium">Action items</h3>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] text-studio-secondary">
+                {summary.actionItems.map((a, i) => (
+                  <li key={i}>{a}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

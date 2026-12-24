@@ -20,6 +20,19 @@ export type UserRecord = {
   updatedAt: string;
 };
 
+export type PasskeyCredentialRecord = {
+  id: string;
+  userId: string;
+  credentialId: string; // base64url
+  publicKeySpkiBase64: string; // DER SPKI base64
+  algorithm: number; // -7 ES256, -257 RS256
+  counter: number;
+  label: string;
+  transports?: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+};
+
 export type SessionRecord = {
   id: string;
   tokenHash: string;
@@ -32,7 +45,9 @@ export type SessionRecord = {
 export type TokenPurpose =
   | "email_otp"
   | "password_reset"
-  | "two_factor_challenge";
+  | "two_factor_challenge"
+  | "passkey_register"
+  | "passkey_login";
 
 export type VerificationTokenRecord = {
   id: string;
@@ -44,6 +59,8 @@ export type VerificationTokenRecord = {
   createdAt: string;
 };
 
+export type MeetingRecurrence = "none" | "daily" | "weekly" | "monthly";
+
 export type MeetingRecord = {
   id: string;
   roomCode: string;
@@ -52,9 +69,24 @@ export type MeetingRecord = {
   hostId: string;
   mode: "meeting" | "webinar";
   scheduledAt: string | null;
+  durationMinutes?: number;
+  timezone?: string;
+  recurrence?: MeetingRecurrence;
+  coHostEmails?: string[];
   waitingRoom: boolean;
   locked: boolean;
+  screenShareLocked?: boolean;
+  muteOnEntry?: boolean;
+  autoRecord?: boolean;
+  allowFileSharing?: boolean;
+  allowPolls?: boolean;
   passcodeHash?: string | null;
+  bannedEntries?: Array<{
+    identity?: string;
+    email?: string;
+    name: string;
+    bannedAt: string;
+  }>;
   endedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -75,17 +107,57 @@ export type RecordingRecord = {
   title: string;
   egressId: string | null;
   url: string | null;
+  storage?: "b2" | "local";
   status: "recording" | "ready" | "failed";
+  createdAt: string;
+};
+
+export type SummaryRecord = {
+  id: string;
+  hostId: string;
+  roomCode: string;
+  title: string;
+  overview: string;
+  highlights: string[];
+  actionItems: string[];
+  transcriptText?: string;
+  transcriptCount: number;
+  provider: string;
+  createdAt: string;
+};
+
+export type NotificationRecord = {
+  id: string;
+  userId: string;
+  type: "meeting" | "cohost" | "recording" | "summary" | "security" | "system";
+  title: string;
+  message: string;
+  href: string | null;
+  read: boolean;
+  createdAt: string;
+};
+
+export type ActivityLogRecord = {
+  id: string;
+  userId: string;
+  category: "meeting" | "auth" | "security" | "recording" | "summary" | "cohost";
+  action: string;
+  detail: string;
+  roomCode: string | null;
   createdAt: string;
 };
 
 type StoreData = {
   users: UserRecord[];
+  passkeys: PasskeyCredentialRecord[];
   sessions: SessionRecord[];
   tokens: VerificationTokenRecord[];
   meetings: MeetingRecord[];
   waitingRoom: WaitingEntry[];
   recordings: RecordingRecord[];
+  summaries: SummaryRecord[];
+  notifications: NotificationRecord[];
+  activityLogs: ActivityLogRecord[];
 };
 
 const DATA_DIR = path.join(process.cwd(), ".meetat-data");
@@ -93,11 +165,15 @@ const STORE_FILE = path.join(DATA_DIR, "store.json");
 
 const EMPTY_STORE: StoreData = {
   users: [],
+  passkeys: [],
   sessions: [],
   tokens: [],
   meetings: [],
   waitingRoom: [],
   recordings: [],
+  summaries: [],
+  notifications: [],
+  activityLogs: [],
 };
 
 function readStore(): StoreData {
@@ -109,11 +185,15 @@ function readStore(): StoreData {
     const parsed = JSON.parse(raw) as Partial<StoreData>;
     return {
       users: parsed.users ?? [],
+      passkeys: parsed.passkeys ?? [],
       sessions: parsed.sessions ?? [],
       tokens: parsed.tokens ?? [],
       meetings: parsed.meetings ?? [],
       waitingRoom: parsed.waitingRoom ?? [],
       recordings: parsed.recordings ?? [],
+      summaries: parsed.summaries ?? [],
+      notifications: parsed.notifications ?? [],
+      activityLogs: parsed.activityLogs ?? [],
     };
   } catch {
     return { ...EMPTY_STORE };
@@ -124,8 +204,13 @@ function writeStore(data: StoreData): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  const tmp = `${STORE_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  const trimmed: StoreData = {
+    ...data,
+    notifications: data.notifications.slice(-400),
+    activityLogs: data.activityLogs.slice(-600),
+  };
+  const tmp = `${STORE_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), "utf8");
   fs.renameSync(tmp, STORE_FILE);
 }
 
@@ -206,6 +291,50 @@ export const db = {
     return store.users[idx];
   },
 
+  // Passkeys (WebAuthn)
+  listPasskeysByUser(userId: string): PasskeyCredentialRecord[] {
+    return readStore()
+      .passkeys.filter((p) => p.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  findPasskeyByCredentialId(credentialId: string): PasskeyCredentialRecord | undefined {
+    return readStore().passkeys.find((p) => p.credentialId === credentialId);
+  },
+
+  createPasskey(
+    input: Omit<PasskeyCredentialRecord, "id" | "createdAt" | "lastUsedAt">
+  ): PasskeyCredentialRecord {
+    const store = readStore();
+    const rec: PasskeyCredentialRecord = {
+      ...input,
+      id: newId(),
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+    };
+    store.passkeys.push(rec);
+    writeStore(store);
+    return rec;
+  },
+
+  updatePasskeyCounter(id: string, counter: number): void {
+    const store = readStore();
+    const idx = store.passkeys.findIndex((p) => p.id === id);
+    if (idx === -1) return;
+    store.passkeys[idx].counter = counter;
+    store.passkeys[idx].lastUsedAt = new Date().toISOString();
+    writeStore(store);
+  },
+
+  deletePasskey(id: string, userId: string): boolean {
+    const store = readStore();
+    const before = store.passkeys.length;
+    store.passkeys = store.passkeys.filter((p) => !(p.id === id && p.userId === userId));
+    if (store.passkeys.length === before) return false;
+    writeStore(store);
+    return true;
+  },
+
   createSession(input: Omit<SessionRecord, "id" | "createdAt">): SessionRecord {
     const store = readStore();
     const session: SessionRecord = {
@@ -239,7 +368,6 @@ export const db = {
   ): VerificationTokenRecord {
     const store = readStore();
     const email = input.email.trim().toLowerCase();
-    // Invalidate previous unconsumed tokens for same email & purpose
     store.tokens = store.tokens.map((t) =>
       t.email === email && t.purpose === input.purpose ? { ...t, consumed: true } : t
     );
@@ -277,7 +405,18 @@ export const db = {
     return true;
   },
 
-  // Meetings (Phase 2)
+  // Meetings
+  listMeetingsByHostOrCoHost(userId: string, email: string): MeetingRecord[] {
+    const cleanEmail = email.trim().toLowerCase();
+    return readStore()
+      .meetings.filter(
+        (m) =>
+          m.hostId === userId ||
+          (m.coHostEmails ?? []).some((c) => c.toLowerCase() === cleanEmail)
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
   listMeetingsByHost(hostId: string): MeetingRecord[] {
     return readStore()
       .meetings.filter((m) => m.hostId === hostId)
@@ -404,5 +543,98 @@ export const db = {
     if (store.recordings.length === before) return false;
     writeStore(store);
     return true;
+  },
+
+  // AI Summaries & Transcripts
+  listSummariesByHost(hostId: string): SummaryRecord[] {
+    return readStore()
+      .summaries.filter((s) => s.hostId === hostId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  createSummary(input: Omit<SummaryRecord, "id" | "createdAt">): SummaryRecord {
+    const store = readStore();
+    const rec: SummaryRecord = {
+      ...input,
+      id: newId(),
+      createdAt: new Date().toISOString(),
+    };
+    store.summaries.push(rec);
+    writeStore(store);
+    return rec;
+  },
+
+  deleteSummary(id: string, hostId: string): boolean {
+    const store = readStore();
+    const before = store.summaries.length;
+    store.summaries = store.summaries.filter(
+      (s) => !(s.id === id && s.hostId === hostId)
+    );
+    if (store.summaries.length === before) return false;
+    writeStore(store);
+    return true;
+  },
+
+  // Notifications
+  listNotificationsByUser(userId: string): NotificationRecord[] {
+    return readStore()
+      .notifications.filter((n) => n.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 60);
+  },
+
+  createNotification(
+    input: Omit<NotificationRecord, "id" | "createdAt" | "read">
+  ): NotificationRecord {
+    const store = readStore();
+    const rec: NotificationRecord = {
+      ...input,
+      id: newId(),
+      read: false,
+      createdAt: new Date().toISOString(),
+    };
+    store.notifications.push(rec);
+    writeStore(store);
+    return rec;
+  },
+
+  markNotificationsRead(userId: string, id?: string): void {
+    const store = readStore();
+    store.notifications = store.notifications.map((n) =>
+      n.userId === userId && (!id || n.id === id) ? { ...n, read: true } : n
+    );
+    writeStore(store);
+  },
+
+  clearNotifications(userId: string): void {
+    const store = readStore();
+    store.notifications = store.notifications.filter((n) => n.userId !== userId);
+    writeStore(store);
+  },
+
+  // Activity logs
+  listActivityByUser(userId: string): ActivityLogRecord[] {
+    return readStore()
+      .activityLogs.filter((a) => a.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 120);
+  },
+
+  logActivity(input: Omit<ActivityLogRecord, "id" | "createdAt">): ActivityLogRecord {
+    const store = readStore();
+    const rec: ActivityLogRecord = {
+      ...input,
+      id: newId(),
+      createdAt: new Date().toISOString(),
+    };
+    store.activityLogs.push(rec);
+    writeStore(store);
+    return rec;
+  },
+
+  clearActivity(userId: string): void {
+    const store = readStore();
+    store.activityLogs = store.activityLogs.filter((a) => a.userId !== userId);
+    writeStore(store);
   },
 };

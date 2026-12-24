@@ -1,6 +1,6 @@
 # MeetAt
 
-⚠ This project is currently under development and is not ready for production use, we will be not responsible for data curroption and breaches
+**App Link:** https://meetat.zeap.lol
 
 Low-latency video meetings and conferencing built for 100+ participants using **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, and **LiveKit SFU**.
 

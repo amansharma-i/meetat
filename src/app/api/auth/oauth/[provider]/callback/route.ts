@@ -132,13 +132,15 @@ export async function GET(
       const hasLink = user.providers.some(
         (p) => p.provider === typedProvider && p.providerAccountId === providerAccountId
       );
-      if (!hasLink) {
-        db.updateUser(user.id, {
-          providers: [...user.providers, { provider: typedProvider, providerAccountId }],
-          emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
-          avatarUrl: user.avatarUrl ?? avatarUrl,
-        });
-      }
+      const nextProviders = hasLink
+        ? user.providers
+        : [...user.providers, { provider: typedProvider, providerAccountId }];
+      db.updateUser(user.id, {
+        providers: nextProviders,
+        emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
+        // Always refresh social profile picture from Google/GitHub when available
+        avatarUrl: avatarUrl ?? user.avatarUrl,
+      });
     }
 
     await createSessionCookie(user.id, request.headers.get("user-agent"));

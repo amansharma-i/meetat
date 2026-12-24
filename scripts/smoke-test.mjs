@@ -52,6 +52,18 @@ async function run() {
   const recRes = await fetch(`${BASE}/api/recordings`);
   check("GET /api/recordings rejects unauthenticated with 401", recRes.status === 401, `got ${recRes.status}`);
 
+  const notifRes = await fetch(`${BASE}/api/notifications`);
+  check("GET /api/notifications rejects unauthenticated with 401", notifRes.status === 401, `got ${notifRes.status}`);
+
+  const actRes = await fetch(`${BASE}/api/activity`);
+  check("GET /api/activity rejects unauthenticated with 401", actRes.status === 401, `got ${actRes.status}`);
+
+  const sumRes = await fetch(`${BASE}/api/summaries`);
+  check("GET /api/summaries rejects unauthenticated with 401", sumRes.status === 401, `got ${sumRes.status}`);
+
+  const pkRes = await fetch(`${BASE}/api/auth/passkey`);
+  check("GET /api/auth/passkey rejects unauthenticated with 401", pkRes.status === 401, `got ${pkRes.status}`);
+
   // 5. Validation on LiveKit token endpoint
   const badTokenRes = await fetch(`${BASE}/api/livekit/token`, {
     method: "POST",

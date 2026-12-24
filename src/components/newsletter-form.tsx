@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useState, FormEvent } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { studioSound } from "@/lib/sounds";
 
 const STORAGE_KEY = "meetat:newsletter-subscribed";
 
 export function NewsletterForm() {
   const [hydrated, setHydrated] = useState(false);
-  const [subscribed, setSubscribed] = useState(false);
+  const [alreadySubscribed, setAlreadySubscribed] = useState(false);
+  const [justSubscribedMessage, setJustSubscribedMessage] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -16,7 +17,7 @@ export function NewsletterForm() {
   useEffect(() => {
     try {
       if (window.localStorage.getItem(STORAGE_KEY) === "true") {
-        setSubscribed(true);
+        setAlreadySubscribed(true);
       }
     } catch {
       // Ignore storage errors.
@@ -24,9 +25,27 @@ export function NewsletterForm() {
     setHydrated(true);
   }, []);
 
-  // Hide newsletter entirely once the visitor has already subscribed
-  if (!hydrated || subscribed) {
+  // Hide newsletter entirely on future visits once already subscribed
+  if (!hydrated || (alreadySubscribed && !justSubscribedMessage)) {
     return null;
+  }
+
+  if (justSubscribedMessage) {
+    return (
+      <div className="w-full max-w-[380px] rounded-[12px] bg-signal-dim p-4 shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">
+        <div className="flex items-start gap-2.5">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-signal" strokeWidth={1.8} />
+          <div>
+            <p className="text-[13.5px] font-medium text-studio-text">
+              You&apos;re subscribed
+            </p>
+            <p className="mt-1 text-[12.5px] leading-[1.5] text-studio-secondary">
+              {justSubscribedMessage}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -60,7 +79,7 @@ export function NewsletterForm() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Could not subscribe.");
+        setError(data.error || "Could not subscribe right now.");
         return;
       }
       try {
@@ -68,8 +87,12 @@ export function NewsletterForm() {
       } catch {
         // Ignore storage errors.
       }
-      studioSound.play("message");
-      setSubscribed(true);
+      studioSound.play("notification");
+      setJustSubscribedMessage(
+        data.message ||
+          "Check your inbox — we sent a confirmation email from MeetAt."
+      );
+      setAlreadySubscribed(true);
     } catch {
       setError("Network error while subscribing.");
     } finally {
@@ -78,14 +101,14 @@ export function NewsletterForm() {
   };
 
   return (
-    <div className="w-full max-w-[360px]">
-      <p className="text-[13px] font-medium text-studio-text">
-        Product updates
+    <div className="w-full max-w-[380px] rounded-[14px] glass-tile p-4 sm:p-5">
+      <p className="text-[13.5px] font-medium text-studio-text">
+        Stay in the loop
       </p>
-      <p className="mt-1 text-[12.5px] text-studio-muted">
-        Occasional release notes. No spam.
+      <p className="mt-1 text-[12.5px] leading-[1.5] text-studio-muted">
+        Product releases, security notes, and new studio features. Confirmation sent to your email.
       </p>
-      <form onSubmit={handleSubmit} className="mt-3 flex items-center gap-2">
+      <form onSubmit={handleSubmit} className="mt-3 flex flex-col gap-2 sm:flex-row">
         <label htmlFor="newsletter-email" className="sr-only">
           Email address
         </label>
@@ -96,15 +119,15 @@ export function NewsletterForm() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="you@company.com"
-          className="h-9 flex-1 rounded-[8px] bg-studio-surface px-3 text-[13px] text-studio-text placeholder:text-studio-muted shadow-[inset_0_0_0_1px_var(--line-subtle)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_var(--accent-signal)]"
+          className="h-9 flex-1 rounded-[8px] bg-studio-deep/80 px-3 text-[13px] text-studio-text placeholder:text-studio-muted shadow-[inset_0_0_0_1px_var(--line-subtle)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_var(--accent-signal)]"
         />
         <button
           type="submit"
           disabled={loading}
           aria-label="Subscribe to newsletter"
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-[8px] bg-studio-text px-3 text-[12.5px] font-medium text-studio-deep disabled:opacity-50 cursor-pointer"
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-studio-text px-3.5 text-[12.5px] font-medium text-studio-deep disabled:opacity-50 cursor-pointer"
         >
-          <span>{loading ? "..." : "Join"}</span>
+          <span>{loading ? "Joining..." : "Subscribe"}</span>
           <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
         </button>
       </form>

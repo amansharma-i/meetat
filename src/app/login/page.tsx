@@ -3,9 +3,10 @@
 import { Suspense, useState, FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, ShieldCheck } from "lucide-react";
+import { AlertCircle, Fingerprint, ShieldCheck } from "lucide-react";
 import { AuthShell, OAuthButtons } from "@/components/auth/auth-card";
 import { studioSound } from "@/lib/sounds";
+import { loginWithPasskey } from "@/lib/webauthn-client";
 
 function LoginFormInner() {
   const router = useRouter();
@@ -56,6 +57,22 @@ function LoginFormInner() {
       router.refresh();
     } catch {
       setError("Network error while signing in.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setLoading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await loginWithPasskey(email || undefined);
+      studioSound.play("join");
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Passkey sign-in failed.");
     } finally {
       setLoading(false);
     }
@@ -333,14 +350,25 @@ function LoginFormInner() {
             </button>
           </form>
 
-          <button
-            type="button"
-            onClick={handleSendOtpLogin}
-            disabled={loading}
-            className="glass-control mt-2.5 h-10 w-full rounded-[10px] text-[13px] font-medium text-studio-secondary hover:text-studio-text cursor-pointer"
-          >
-            Email me a 6-digit OTP instead
-          </button>
+          <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => void handlePasskeyLogin()}
+              disabled={loading}
+              className="glass-control inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] text-[12.5px] font-medium text-studio-text cursor-pointer"
+            >
+              <Fingerprint className="h-4 w-4 text-signal" strokeWidth={1.7} />
+              Sign in with Passkey
+            </button>
+            <button
+              type="button"
+              onClick={handleSendOtpLogin}
+              disabled={loading}
+              className="glass-control h-10 rounded-[10px] text-[12.5px] font-medium text-studio-secondary hover:text-studio-text cursor-pointer"
+            >
+              Email me an OTP
+            </button>
+          </div>
 
           <p className="mt-6 text-center text-[13px] text-studio-muted">
             New to MeetAt?{" "}

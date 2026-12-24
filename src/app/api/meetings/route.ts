@@ -1,56 +1,198 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
-import { db } from "@/lib/store";
+import { db, type MeetingRecurrence } from "@/lib/store";
 import { generateRoomCode, sanitizeRoomCode } from "@/lib/utils";
 import { hashToken } from "@/lib/auth/crypto";
+import { sendMeetingInviteEmail } from "@/lib/auth/email";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
+
+const VALID_RECURRENCES = new Set<MeetingRecurrence>([
+  "none",
+  "daily",
+  "weekly",
+  "monthly",
+]);
+
+function normalizeEmails(input: unknown): string[] {
+  if (!Array.isArray(input) && typeof input !== "string") return [];
+  const raw = Array.isArray(input) ? input : input.split(/[,;\n]+/);
+  return Array.from(
+    new Set(
+      raw
+        .map((e) => String(e).trim().toLowerCase())
+        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+    )
+  ).slice(0, 20);
+}
 
 export async function GET() {
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return NextResponse.json({ meetings: db.listMeetingsByHost(user.id) });
+  return NextResponse.json({
+    meetings: db.listMeetingsByHostOrCoHost(user.id, user.email),
+  });
 }
 
 export async function POST(request: NextRequest) {
+  const rawText = await request.text();
+  const blocked = guardApiRequest(request, {
+    bucket: "meetings-create",
+    maxRequests: 30,
+    windowMs: 60_000,
+    rawBody: rawText,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = (await request.json()) as {
-    title?: string;
-    description?: string;
-    mode?: "meeting" | "webinar";
-    scheduledAt?: string | null;
-    waitingRoom?: boolean;
-    passcode?: string | null;
-    roomCode?: string;
-  };
+  try {
+    const body = JSON.parse(rawText) as {
+      title?: string;
+      description?: string;
+      mode?: "meeting" | "webinar";
+      scheduledAt?: string | null;
+      durationMinutes?: number;
+      timezone?: string;
+      recurrence?: MeetingRecurrence;
+      coHostEmails?: string[] | string;
+      inviteEmails?: string[] | string;
+      waitingRoom?: boolean;
+      locked?: boolean;
+      screenShareLocked?: boolean;
+      muteOnEntry?: boolean;
+      autoRecord?: boolean;
+      allowFileSharing?: boolean;
+      allowPolls?: boolean;
+      passcode?: string | null;
+      roomCode?: string;
+    };
 
-  const title = (body.title ?? "").trim().slice(0, 100);
-  if (!title) {
-    return NextResponse.json({ error: "Enter a meeting title." }, { status: 400 });
+    const title = (body.title ?? "").trim().slice(0, 100);
+    if (!title) {
+      return NextResponse.json({ error: "Enter a meeting title." }, { status: 400 });
+    }
+
+    const code = sanitizeRoomCode(body.roomCode ?? "") || generateRoomCode();
+    const existing = db.findMeetingByRoomCode(code);
+    const finalCode = existing ? generateRoomCode() : code;
+
+    const recurrence: MeetingRecurrence = VALID_RECURRENCES.has(
+      body.recurrence as MeetingRecurrence
+    )
+      ? (body.recurrence as MeetingRecurrence)
+      : "none";
+
+    const durationMinutes = Math.max(
+      15,
+      Math.min(480, Number(body.durationMinutes) || 60)
+    );
+    const coHostEmails = normalizeEmails(body.coHostEmails).filter(
+      (e) => e !== user.email.toLowerCase()
+    );
+    const inviteEmails = normalizeEmails(body.inviteEmails);
+    const passcodeClean = body.passcode?.trim() || "";
+
+    const meeting = db.createMeeting({
+      roomCode: finalCode,
+      title,
+      description: body.description?.trim().slice(0, 600) || null,
+      hostId: user.id,
+      mode: body.mode === "webinar" ? "webinar" : "meeting",
+      scheduledAt: body.scheduledAt || null,
+      durationMinutes,
+      timezone: (body.timezone ?? "UTC").slice(0, 64),
+      recurrence,
+      coHostEmails,
+      waitingRoom: body.waitingRoom ?? false,
+      locked: Boolean(body.locked),
+      screenShareLocked: Boolean(body.screenShareLocked),
+      muteOnEntry: Boolean(body.muteOnEntry),
+      autoRecord: Boolean(body.autoRecord),
+      allowFileSharing: body.allowFileSharing ?? true,
+      allowPolls: body.allowPolls ?? true,
+      passcodeHash: passcodeClean ? hashToken(passcodeClean) : null,
+      endedAt: null,
+    });
+
+    db.logActivity({
+      userId: user.id,
+      category: "meeting",
+      action: "Meeting created",
+      detail: `Created ${meeting.mode} "${meeting.title}" (${meeting.roomCode})${
+        coHostEmails.length ? ` with ${coHostEmails.length} co-host(s)` : ""
+      }`,
+      roomCode: meeting.roomCode,
+    });
+
+    db.createNotification({
+      userId: user.id,
+      type: "meeting",
+      title: `Room ready: ${meeting.title}`,
+      message: meeting.scheduledAt
+        ? `Scheduled for ${new Date(meeting.scheduledAt).toLocaleString()} · Code ${meeting.roomCode}`
+        : `Instant ${meeting.mode} room ${meeting.roomCode} is ready to start.`,
+      href:
+        meeting.mode === "webinar"
+          ? `/room/${meeting.roomCode}?mode=webinar`
+          : `/room/${meeting.roomCode}`,
+    });
+
+    const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
+      /\/+$/,
+      ""
+    );
+    const joinUrl = `${siteUrl}/room/${meeting.roomCode}${
+      meeting.mode === "webinar" ? "?mode=webinar" : ""
+    }`;
+
+    // Notify co-hosts (in-app if registered + email via Resend)
+    for (const email of coHostEmails) {
+      const targetUser = db.findUserByEmail(email);
+      if (targetUser) {
+        db.createNotification({
+          userId: targetUser.id,
+          type: "cohost",
+          title: `Co-host invite: ${meeting.title}`,
+          message: `${user.name} added you as a co-host for ${meeting.roomCode}.`,
+          href: joinUrl,
+        });
+      }
+      sendMeetingInviteEmail({
+        to: email,
+        title: meeting.title,
+        roomCode: meeting.roomCode,
+        joinUrl,
+        hostName: user.name,
+        role: "co-host",
+        scheduledAt: meeting.scheduledAt,
+        hasPasscode: Boolean(meeting.passcodeHash),
+      }).catch(() => {});
+    }
+
+    for (const email of inviteEmails) {
+      if (coHostEmails.includes(email)) continue;
+      sendMeetingInviteEmail({
+        to: email,
+        title: meeting.title,
+        roomCode: meeting.roomCode,
+        joinUrl,
+        hostName: user.name,
+        role: "attendee",
+        scheduledAt: meeting.scheduledAt,
+        hasPasscode: Boolean(meeting.passcodeHash),
+      }).catch(() => {});
+    }
+
+    return NextResponse.json({ meeting }, { status: 201 });
+  } catch (err) {
+    console.error("Create meeting error:", err);
+    return NextResponse.json({ error: "Could not create meeting." }, { status: 500 });
   }
-
-  const code = sanitizeRoomCode(body.roomCode ?? "") || generateRoomCode();
-  const existing = db.findMeetingByRoomCode(code);
-  const finalCode = existing ? generateRoomCode() : code;
-
-  const meeting = db.createMeeting({
-    roomCode: finalCode,
-    title,
-    description: body.description?.trim().slice(0, 400) || null,
-    hostId: user.id,
-    mode: body.mode === "webinar" ? "webinar" : "meeting",
-    scheduledAt: body.scheduledAt || null,
-    waitingRoom: body.waitingRoom ?? true,
-    locked: false,
-    passcodeHash: body.passcode?.trim() ? hashToken(body.passcode.trim()) : null,
-    endedAt: null,
-  });
-
-  return NextResponse.json({ meeting }, { status: 201 });
 }

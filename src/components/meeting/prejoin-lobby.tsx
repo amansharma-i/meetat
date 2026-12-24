@@ -12,12 +12,16 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
   AlertCircle,
 } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { SoundToggle } from "@/components/sound-toggle";
+import { UserAvatar } from "@/components/user-avatar";
 import { studioSound } from "@/lib/sounds";
-import { cn, getInitials } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { loadDevicePreferences } from "@/components/device-check-studio";
+import { getBackgroundCss } from "@/lib/video-effects";
 
 export type PreJoinPayload = {
   name: string;
@@ -32,6 +36,10 @@ type PreJoinLobbyProps = {
   room: string;
   initialMode: "meeting" | "webinar";
   initialRole: "host" | "participant";
+  meetingTitle?: string | null;
+  initialHasPasscode?: boolean;
+  initialPasscode?: string;
+  initialAvatarUrl?: string | null;
   joining: boolean;
   error: string | null;
   errorCode?: string | null;
@@ -42,6 +50,10 @@ export function PreJoinLobby({
   room,
   initialMode,
   initialRole,
+  meetingTitle,
+  initialHasPasscode = false,
+  initialPasscode = "",
+  initialAvatarUrl = null,
   joining,
   error,
   errorCode,
@@ -51,7 +63,7 @@ export function PreJoinLobby({
   const streamRef = useRef<MediaStream | null>(null);
 
   const [name, setName] = useState("");
-  const [passcode, setPasscode] = useState("");
+  const [passcode, setPasscode] = useState(initialPasscode);
   const [audioEnabled, setAudioEnabled] = useState(
     initialMode === "meeting" || initialRole === "host"
   );
@@ -61,8 +73,64 @@ export function PreJoinLobby({
   const [mode, setMode] = useState<"meeting" | "webinar">(initialMode);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [hasPasscode, setHasPasscode] = useState(initialHasPasscode);
+  const [title, setTitle] = useState<string | null>(meetingTitle ?? null);
+  const [micLevel, setMicLevel] = useState(0);
+  const [virtualBg, setVirtualBg] = useState<ReturnType<typeof loadDevicePreferences>["virtualBg"]>("none");
 
   const canPublish = mode === "meeting" || initialRole === "host";
+
+  useEffect(() => {
+    setVirtualBg(loadDevicePreferences().virtualBg);
+    fetch(`/api/meetings/${encodeURIComponent(room)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.meeting?.hasPasscode) setHasPasscode(true);
+        if (d?.meeting?.title) setTitle(d.meeting.title);
+      })
+      .catch(() => {});
+  }, [room]);
+
+  useEffect(() => {
+    if (!audioEnabled || !canPublish || typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setMicLevel(0);
+      return;
+    }
+    let cancelled = false;
+    let raf = 0;
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
+    navigator.mediaDevices
+      .getUserMedia({ audio: true, video: false })
+      .then((s) => {
+        if (cancelled) {
+          s.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        stream = s;
+        ctx = new AudioContext();
+        const src = ctx.createMediaStreamSource(s);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          setMicLevel(Math.min(1, sum / data.length / 160));
+          raf = requestAnimationFrame(tick);
+        };
+        tick();
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      stream?.getTracks().forEach((t) => t.stop());
+      ctx?.close().catch(() => {});
+    };
+  }, [audioEnabled, canPublish]);
 
   useEffect(() => {
     try {
@@ -103,11 +171,31 @@ export function PreJoinLobby({
           return;
         }
         streamRef.current = stream;
-        if (videoRef.current) videoRef.current.srcObject = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
         setMediaError(null);
       } catch {
-        setMediaError("Camera permission denied. You can still join without video.");
-        setVideoEnabled(false);
+        try {
+          const fallback = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+          if (cancelled) {
+            fallback.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          streamRef.current = fallback;
+          if (videoRef.current) {
+            videoRef.current.srcObject = fallback;
+            videoRef.current.play().catch(() => {});
+          }
+          setMediaError(null);
+        } catch {
+          setMediaError("Camera permission denied. You can still join without video.");
+          setVideoEnabled(false);
+        }
       }
     };
 
@@ -120,7 +208,10 @@ export function PreJoinLobby({
 
   const handleCopyInvite = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      const publicUrl = `${window.location.origin}/room/${room}${
+        mode === "webinar" ? "?mode=webinar" : ""
+      }`;
+      await navigator.clipboard.writeText(publicUrl);
       studioSound.play("click");
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
@@ -191,20 +282,28 @@ export function PreJoinLobby({
       <main className="relative z-10 mx-auto flex w-full max-w-[1040px] flex-1 items-center px-4 py-10 sm:px-6">
         <div className="grid w-full gap-6 lg:grid-cols-[1.25fr_0.75fr] lg:items-center">
           {/* Camera preview frame */}
-          <div className="relative aspect-[16/10] w-full overflow-hidden rounded-[18px] glass-panel-strong">
-            {videoEnabled && canPublish ? (
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className="h-full w-full object-cover -scale-x-100"
-              />
-            ) : (
+          <div
+            className="relative aspect-[16/10] w-full overflow-hidden rounded-[18px] glass-panel-strong"
+            style={getBackgroundCss(virtualBg) ? { background: getBackgroundCss(virtualBg) } : undefined}
+          >
+            {/* Always mounted so videoRef.current is always available */}
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={cn(
+                "h-full w-full object-cover -scale-x-100",
+                !(videoEnabled && canPublish) && "hidden"
+              )}
+            />
+            {!(videoEnabled && canPublish) && (
               <div className="flex h-full w-full flex-col items-center justify-center gap-3 studio-mesh-lines bg-studio-deep/70">
-                <div className="flex h-20 w-20 items-center justify-center rounded-full bg-studio-raised text-[22px] font-medium text-studio-text shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_0_0_1px_rgba(237,241,247,0.1)]">
-                  {getInitials(name || "Guest")}
-                </div>
+                <UserAvatar
+                  name={name || "Guest"}
+                  src={initialAvatarUrl}
+                  size="xl"
+                />
                 <p className="text-[13px] text-studio-muted">
                   {canPublish ? "Camera is turned off" : "Joining webinar as listener"}
                 </p>
@@ -263,6 +362,32 @@ export function PreJoinLobby({
                     <VideoOff className="h-4.5 w-4.5" strokeWidth={1.7} />
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => studioSound.play("ding", true)}
+                  aria-label="Test speakers"
+                  title="Test speakers"
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-[11px] bg-studio-deep/80 text-studio-text backdrop-blur-md cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_0_0_1px_rgba(237,241,247,0.12)] hover:bg-studio-raised"
+                >
+                  <Volume2 className="h-4.5 w-4.5 text-signal" strokeWidth={1.7} />
+                </button>
+              </div>
+            )}
+
+            {/* Mini live mic bar */}
+            {canPublish && audioEnabled && (
+              <div className="pointer-events-none absolute right-3.5 top-3.5 flex h-6 items-end gap-0.5 rounded-[7px] bg-studio-deep/75 px-2 py-1 backdrop-blur-md">
+                {[0.2, 0.4, 0.6, 0.8].map((t, i) => (
+                  <span
+                    key={i}
+                    className={cn(
+                      "w-1 rounded-full transition-all duration-75",
+                      micLevel >= t * 0.7 ? "bg-signal" : "bg-studio-muted/40"
+                    )}
+                    style={{ height: `${40 + i * 18}%` }}
+                  />
+                ))}
               </div>
             )}
           </div>
@@ -285,10 +410,12 @@ export function PreJoinLobby({
             </div>
 
             <h1 className="mt-2 text-[24px] font-medium tracking-[-0.02em] text-studio-text">
-              Ready to join?
+              {title ? title : "Ready to join?"}
             </h1>
             <p className="mt-1.5 text-[14px] text-studio-secondary">
-              Choose your display name and check your mic and camera before entering.
+              {hasPasscode && initialRole !== "host"
+                ? "This room is protected by a passcode. Enter your name and passcode to join."
+                : "Choose your display name and check your mic and camera before entering."}
             </p>
 
             <div className="mt-6">
@@ -311,24 +438,36 @@ export function PreJoinLobby({
               />
             </div>
 
-            <div className="mt-4">
-              <label
-                htmlFor="passcode-input"
-                className="block text-[13px] font-medium text-studio-secondary"
-              >
-                Meeting passcode (if required)
-              </label>
-              <input
-                id="passcode-input"
-                type="password"
-                maxLength={24}
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter passcode"
-                autoComplete="off"
-                className="mt-1.5 h-10 w-full rounded-[10px] bg-studio-deep/75 px-3.5 font-mono text-[13.5px] text-studio-text placeholder:font-sans placeholder:text-studio-muted shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)]"
-              />
-            </div>
+            {(hasPasscode || errorCode === "PASSCODE_REQUIRED" || errorCode === "INVALID_PASSCODE") && (
+              <div className="mt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="passcode-input"
+                    className="block text-[13px] font-medium text-studio-secondary"
+                  >
+                    Meeting passcode
+                  </label>
+                  <span className="font-mono text-[10.5px] text-signal">
+                    {initialRole === "host" ? "Optional for host" : "Required for guests"}
+                  </span>
+                </div>
+                <input
+                  id="passcode-input"
+                  type="password"
+                  required={initialRole !== "host"}
+                  maxLength={24}
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder={
+                    initialRole === "host"
+                      ? "Guests will be prompted for passcode"
+                      : "Enter meeting passcode"
+                  }
+                  autoComplete="off"
+                  className="mt-1.5 h-10 w-full rounded-[10px] bg-studio-deep/75 px-3.5 font-mono text-[13.5px] text-studio-text placeholder:font-sans placeholder:text-studio-muted shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)]"
+                />
+              </div>
+            )}
 
             {initialRole === "host" && (
               <div className="mt-5">

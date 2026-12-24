@@ -19,7 +19,7 @@ export function RoomLauncher({ className }: RoomLauncherProps) {
   const handleCreate = () => {
     studioSound.play("click");
     const room = generateRoomCode();
-    router.push(`/room/${room}?mode=${mode}&role=host`);
+    router.push(mode === "webinar" ? `/room/${room}?mode=webinar` : `/room/${room}`);
   };
 
   const handleJoin = (e: FormEvent) => {
@@ -31,7 +31,7 @@ export function RoomLauncher({ className }: RoomLauncherProps) {
     }
     setError(null);
     studioSound.play("click");
-    router.push(`/room/${clean}?mode=${mode}`);
+    router.push(mode === "webinar" ? `/room/${clean}?mode=webinar` : `/room/${clean}`);
   };
 
   return (

@@ -34,39 +34,39 @@ const jsonLd = {
 const CAPABILITIES = [
   {
     icon: Users,
-    title: "Built for 100+ participants",
+    title: "HD video, audio & 100+ scale",
     description:
-      "Paginated gallery grids paired with simulcast and dynacast ensure off-screen tiles consume zero video bandwidth.",
+      "360p to 1080p adaptive streaming with simulcast, dynacast, paginated galleries, and Meeting or Webinar modes across web, desktop, and mobile.",
   },
   {
     icon: Radio,
-    title: "Meeting and Webinar modes",
+    title: "Breakout rooms & screen sharing",
     description:
-      "Switch cleanly between collaborative rooms where everyone speaks and stage webinars with hundreds of listeners.",
+      "Share an entire screen, window, or tab with audio. Hosts and co-hosts can split attendees into separate sub-rooms with broadcasts.",
   },
   {
     icon: AudioLines,
-    title: "Tactile acoustic cues",
+    title: "Captions, transcripts & Gemini AI",
     description:
-      "Synthesized Web Audio studio tones for join, mute, camera, chat, and raised hands with instant one-click silence.",
+      "Real-time speech-to-text captions, searchable transcripts (.TXT / .SRT), and Gemini 3.5 Flash summaries saved directly to your dashboard.",
   },
   {
     icon: LayoutGrid,
-    title: "Keyboard-first control dock",
+    title: "Chat, DMs, polls, Q&A & board",
     description:
-      "Mute, toggle camera, share screen, raise hand, or open chat without hunting through menus during live calls.",
+      "Public chat, private direct messages, file attachments, shared notes, live polls, upvoted Q&A, reactions, raised hands, and synced whiteboard.",
   },
   {
     icon: Layers,
-    title: "Cross-platform SFU core",
+    title: "Backgrounds, noise filter & recording",
     description:
-      "Start on LiveKit Cloud free tier today and point the same web, desktop, and mobile clients at self-hosted servers later.",
+      "Built-in device test studio, virtual backgrounds and blur, noise cancellation, free local recording, and Backblaze B2 cloud recording.",
   },
   {
     icon: ShieldCheck,
-    title: "Defense-in-depth security",
+    title: "Co-hosts, passkeys & security",
     description:
-      "Scoped JWT grants, hashed passcodes, waiting room approval, 2FA TOTP, reCAPTCHA v3, and automatic intrusion bans.",
+      "Assign co-hosts, lock rooms or screen sharing, optional passcodes, waiting rooms, 2FA, WebAuthn passkeys, reCAPTCHA v3, and auto-ban firewall.",
   },
 ];
 

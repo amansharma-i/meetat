@@ -8,9 +8,9 @@ import { db } from "@/lib/store";
 export const runtime = "nodejs";
 
 function getEgressClient(): EgressClient | null {
-  const url = process.env.LIVEKIT_URL;
-  const apiKey = process.env.LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  const url = (process.env.LIVEKIT_URL ?? "").trim().replace(/^['"]|['"]$/g, "").replace(/\/+$/, "");
+  const apiKey = (process.env.LIVEKIT_API_KEY ?? "").trim().replace(/^['"]|['"]$/g, "");
+  const apiSecret = (process.env.LIVEKIT_API_SECRET ?? "").trim().replace(/^['"]|['"]$/g, "");
   if (!url || !apiKey || !apiSecret) return null;
   const httpUrl = url.replace(/^wss:/, "https:").replace(/^ws:/, "http:");
   return new EgressClient(httpUrl, apiKey, apiSecret);

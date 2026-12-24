@@ -75,10 +75,19 @@ model Meeting {
   hostId      String
   mode        String   @default("meeting") // "meeting" | "webinar"
   scheduledAt DateTime?
-  waitingRoom  Boolean  @default(true)
-  locked       Boolean  @default(false)
-  passcodeHash String?
-  endedAt      DateTime?
+  waitingRoom       Boolean   @default(true)
+  locked            Boolean   @default(false)
+  screenShareLocked Boolean   @default(false)
+  muteOnEntry       Boolean   @default(false)
+  autoRecord        Boolean   @default(false)
+  allowFileSharing  Boolean   @default(true)
+  allowPolls        Boolean   @default(true)
+  durationMinutes   Int       @default(60)
+  timezone          String    @default("UTC")
+  recurrence        String    @default("none")
+  coHostEmails      String[]  @default([])
+  passcodeHash      String?
+  endedAt           DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -132,4 +141,59 @@ model SecurityEventLog {
 
   @@index([ip])
   @@index([timestamp])
+}
+
+model PasskeyCredential {
+  id                  String    @id @default(cuid())
+  userId              String
+  credentialId        String    @unique
+  publicKeySpkiBase64 String
+  algorithm           Int       @default(-7)
+  counter             Int       @default(0)
+  label               String
+  createdAt           DateTime  @default(now())
+  lastUsedAt          DateTime?
+
+  @@index([userId])
+}
+
+model Summary {
+  id              String   @id @default(cuid())
+  hostId          String
+  roomCode        String
+  title           String
+  overview        String
+  highlights      String[] @default([])
+  actionItems     String[] @default([])
+  transcriptText  String?
+  transcriptCount Int      @default(0)
+  provider        String
+  createdAt       DateTime @default(now())
+
+  @@index([hostId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  href      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, read])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  userId    String
+  category  String
+  action    String
+  detail    String
+  roomCode  String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }

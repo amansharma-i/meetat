@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guardApiRequest } from "@/lib/security/guard";
+import { getCurrentUserRecord } from "@/lib/auth/session";
+import { db } from "@/lib/store";
 
 export const runtime = "nodejs";
 
@@ -19,13 +21,15 @@ function buildExtractiveSummary(lines: TranscriptLine[]): SummaryResult {
   const speakers = Array.from(new Set(lines.map((l) => l.speaker)));
   const highlights = lines
     .filter((l) => l.text.trim().length > 20)
-    .slice(0, 5)
+    .slice(0, 6)
     .map((l) => `${l.speaker}: ${l.text.trim()}`);
   const actionItems = lines
     .filter((l) =>
-      /\b(will|should|need to|todo|follow up|send|review|ship)\b/i.test(l.text)
+      /\b(will|should|need to|todo|follow up|send|review|ship|assign|next step)\b/i.test(
+        l.text
+      )
     )
-    .slice(0, 5)
+    .slice(0, 6)
     .map((l) => `${l.speaker}: ${l.text.trim()}`);
 
   return {
@@ -44,7 +48,10 @@ function buildExtractiveSummary(lines: TranscriptLine[]): SummaryResult {
   };
 }
 
-export async function POST(request: NextRequest) {
+export async function POST(
+  request: NextRequest,
+  context: { params: Promise<{ roomCode: string }> }
+) {
   const rawText = await request.text();
   const blocked = guardApiRequest(request, {
     bucket: "ai-summary",
@@ -55,11 +62,12 @@ export async function POST(request: NextRequest) {
   if (blocked) return blocked;
 
   try {
+    const { roomCode } = await context.params;
     const body = JSON.parse(rawText) as {
       transcript?: TranscriptLine[];
       room?: string;
     };
-    const lines = (body.transcript ?? []).slice(-300);
+    const lines = (body.transcript ?? []).slice(-400);
     if (lines.length === 0) {
       return NextResponse.json(
         {
@@ -70,74 +78,104 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const geminiKey = process.env.GEMINI_API_KEY;
+    const transcriptText = lines.map((l) => `${l.speaker}: ${l.text}`).join("\n");
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    let result: SummaryResult;
+
     if (!geminiKey) {
-      return NextResponse.json({ summary: buildExtractiveSummary(lines) });
-    }
+      result = buildExtractiveSummary(lines);
+    } else {
+      const model =
+        process.env.GEMINI_SUMMARY_MODEL?.trim() || "gemini-3.5-flash";
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
 
-    const model = process.env.GEMINI_SUMMARY_MODEL || "gemini-3.5-flash";
-    const transcriptText = lines
-      .map((l) => `${l.speaker}: ${l.text}`)
-      .join("\n");
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [
-            {
-              text: 'You are MeetAt, an executive meeting note-taker. Summarize the transcript clearly and respond ONLY with valid JSON containing these exact keys: "overview" (string), "highlights" (string[]), "actionItems" (string[]).',
-            },
-          ],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: transcriptText }],
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [
+              {
+                text: 'You are MeetAt, an executive meeting note-taker. Summarize the transcript clearly and respond ONLY with valid JSON containing these exact keys: "overview" (string), "highlights" (string[]), "actionItems" (string[]).',
+              },
+            ],
           },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.2,
-        },
-      }),
-    });
+          contents: [{ role: "user", parts: [{ text: transcriptText }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.2,
+          },
+        }),
+      });
 
-    if (!res.ok) {
-      const errBody = await res.text();
-      console.error("[MeetAt summary:gemini] API error:", res.status, errBody);
-      return NextResponse.json({ summary: buildExtractiveSummary(lines) });
+      if (!res.ok) {
+        console.error(
+          "[MeetAt summary:gemini] API error:",
+          res.status,
+          await res.text()
+        );
+        result = buildExtractiveSummary(lines);
+      } else {
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+        const rawJson =
+          data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+        const parsed = JSON.parse(rawJson) as {
+          overview?: string;
+          highlights?: unknown;
+          actionItems?: unknown;
+        };
+        result = {
+          overview: parsed.overview || "Meeting summary ready.",
+          highlights: Array.isArray(parsed.highlights)
+            ? parsed.highlights.map(String)
+            : [],
+          actionItems: Array.isArray(parsed.actionItems)
+            ? parsed.actionItems.map(String)
+            : [],
+          provider: model,
+        };
+      }
     }
 
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    const parsed = JSON.parse(rawJson) as {
-      overview?: string;
-      highlights?: unknown;
-      actionItems?: unknown;
-    };
+    // Save summary to the signed-in user's archive automatically
+    const user = await getCurrentUserRecord();
+    let savedId: string | undefined;
+    if (user) {
+      const saved = db.createSummary({
+        hostId: user.id,
+        roomCode: body.room || roomCode,
+        title: `Summary · ${body.room || roomCode}`,
+        overview: result.overview,
+        highlights: result.highlights,
+        actionItems: result.actionItems,
+        transcriptText: transcriptText.slice(0, 12000),
+        transcriptCount: lines.length,
+        provider: result.provider,
+      });
+      savedId = saved.id;
+      db.logActivity({
+        userId: user.id,
+        category: "summary",
+        action: "AI summary generated",
+        detail: `Summarized ${lines.length} transcript lines using ${result.provider}`,
+        roomCode: body.room || roomCode,
+      });
+      db.createNotification({
+        userId: user.id,
+        type: "summary",
+        title: `AI notes ready: ${body.room || roomCode}`,
+        message: `${result.highlights.length} highlight(s) and ${result.actionItems.length} action item(s) saved to your dashboard.`,
+        href: "/dashboard",
+      });
+    }
 
-    return NextResponse.json({
-      summary: {
-        overview: parsed.overview || "Meeting summary ready.",
-        highlights: Array.isArray(parsed.highlights) ? parsed.highlights : [],
-        actionItems: Array.isArray(parsed.actionItems)
-          ? parsed.actionItems
-          : [],
-        provider: model,
-      },
-    });
+    return NextResponse.json({ summary: result, savedId });
   } catch (err) {
     console.error("AI summary error:", err);
     return NextResponse.json(

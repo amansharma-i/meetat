@@ -3,13 +3,15 @@ import { RoomServiceClient } from "livekit-server-sdk";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { db } from "@/lib/store";
 import { sanitizeRoomCode } from "@/lib/utils";
+import { sendMeetingInviteEmail } from "@/lib/auth/email";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
 function getRoomService(): RoomServiceClient | null {
-  const url = process.env.LIVEKIT_URL;
-  const apiKey = process.env.LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  const url = (process.env.LIVEKIT_URL ?? "").trim().replace(/^['"]|['"]$/g, "").replace(/\/+$/, "");
+  const apiKey = (process.env.LIVEKIT_API_KEY ?? "").trim().replace(/^['"]|['"]$/g, "");
+  const apiSecret = (process.env.LIVEKIT_API_SECRET ?? "").trim().replace(/^['"]|['"]$/g, "");
   if (!url || !apiKey || !apiSecret) return null;
   const httpUrl = url.replace(/^wss:/, "https:").replace(/^ws:/, "http:");
   return new RoomServiceClient(httpUrl, apiKey, apiSecret);
@@ -19,6 +21,15 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
+  const rawText = await request.text();
+  const blocked = guardApiRequest(request, {
+    bucket: "host-control",
+    maxRequests: 60,
+    windowMs: 60_000,
+    rawBody: rawText,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -27,22 +38,176 @@ export async function POST(
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
   const meeting = db.findMeetingByRoomCode(clean);
-  if (!meeting || meeting.hostId !== user.id) {
-    return NextResponse.json({ error: "Only the host can perform this action." }, { status: 403 });
+
+  const isHost = meeting ? meeting.hostId === user.id : true;
+  const isCoHost = meeting
+    ? (meeting.coHostEmails ?? []).some(
+        (c) => c.toLowerCase() === user.email.toLowerCase()
+      )
+    : false;
+
+  if (meeting && !isHost && !isCoHost) {
+    return NextResponse.json(
+      { error: "Only the host or co-host can perform this action." },
+      { status: 403 }
+    );
   }
 
-  const body = (await request.json()) as {
-    action?: "mute_all" | "kick" | "promote" | "demote" | "toggle_lock" | "toggle_lobby";
+  const body = JSON.parse(rawText) as {
+    action?:
+      | "mute_all"
+      | "mute_one"
+      | "kick"
+      | "ban"
+      | "unban"
+      | "promote"
+      | "demote"
+      | "toggle_lock"
+      | "toggle_lobby"
+      | "toggle_screen_lock"
+      | "add_cohost"
+      | "remove_cohost"
+      | "end_meeting";
     identity?: string;
+    email?: string;
+    name?: string;
   };
 
-  if (body.action === "toggle_lock") {
+  if (body.action === "toggle_lock" && meeting) {
     const updated = db.updateMeeting(clean, { locked: !meeting.locked });
+    db.logActivity({
+      userId: user.id,
+      category: "security",
+      action: updated?.locked ? "Room locked" : "Room unlocked",
+      detail: `${updated?.locked ? "Locked" : "Unlocked"} room ${clean}`,
+      roomCode: clean,
+    });
     return NextResponse.json({ ok: true, meeting: updated });
   }
 
-  if (body.action === "toggle_lobby") {
+  if (body.action === "toggle_lobby" && meeting) {
     const updated = db.updateMeeting(clean, { waitingRoom: !meeting.waitingRoom });
+    db.logActivity({
+      userId: user.id,
+      category: "security",
+      action: "Waiting room toggled",
+      detail: `${updated?.waitingRoom ? "Enabled" : "Disabled"} waiting room for ${clean}`,
+      roomCode: clean,
+    });
+    return NextResponse.json({ ok: true, meeting: updated });
+  }
+
+  if (body.action === "toggle_screen_lock" && meeting) {
+    const updated = db.updateMeeting(clean, {
+      screenShareLocked: !meeting.screenShareLocked,
+    });
+    db.logActivity({
+      userId: user.id,
+      category: "security",
+      action: "Screen-share lock toggled",
+      detail: `${updated?.screenShareLocked ? "Locked" : "Unlocked"} screen sharing in ${clean}`,
+      roomCode: clean,
+    });
+    return NextResponse.json({ ok: true, meeting: updated });
+  }
+
+  if (body.action === "add_cohost") {
+    if (!meeting || !isHost) {
+      return NextResponse.json(
+        { error: "Only the primary host can add co-hosts." },
+        { status: 403 }
+      );
+    }
+    const email = (body.email ?? "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json({ error: "Enter a valid co-host email." }, { status: 400 });
+    }
+    const list = Array.from(new Set([...(meeting.coHostEmails ?? []), email]));
+    const updated = db.updateMeeting(clean, { coHostEmails: list });
+
+    db.logActivity({
+      userId: user.id,
+      category: "cohost",
+      action: "Co-host added",
+      detail: `Added ${email} as co-host on ${clean}`,
+      roomCode: clean,
+    });
+
+    const target = db.findUserByEmail(email);
+    const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
+      /\/+$/,
+      ""
+    );
+    const joinUrl = `${siteUrl}/room/${clean}${
+      meeting.mode === "webinar" ? "?mode=webinar" : ""
+    }`;
+
+    if (target) {
+      db.createNotification({
+        userId: target.id,
+        type: "cohost",
+        title: `You are now a co-host`,
+        message: `${user.name} added you as co-host for "${meeting.title}".`,
+        href: joinUrl,
+      });
+    }
+
+    sendMeetingInviteEmail({
+      to: email,
+      title: meeting.title,
+      roomCode: clean,
+      joinUrl,
+      hostName: user.name,
+      role: "co-host",
+      scheduledAt: meeting.scheduledAt,
+      hasPasscode: Boolean(meeting.passcodeHash),
+    }).catch(() => {});
+
+    return NextResponse.json({ ok: true, meeting: updated });
+  }
+
+  if (body.action === "remove_cohost") {
+    if (!meeting || !isHost) {
+      return NextResponse.json(
+        { error: "Only the primary host can remove co-hosts." },
+        { status: 403 }
+      );
+    }
+    const email = (body.email ?? "").trim().toLowerCase();
+    const list = (meeting.coHostEmails ?? []).filter((e) => e.toLowerCase() !== email);
+    const updated = db.updateMeeting(clean, { coHostEmails: list });
+    db.logActivity({
+      userId: user.id,
+      category: "cohost",
+      action: "Co-host removed",
+      detail: `Removed ${email} from co-hosts on ${clean}`,
+      roomCode: clean,
+    });
+    return NextResponse.json({ ok: true, meeting: updated });
+  }
+
+  if (body.action === "unban") {
+    if (!meeting || !isHost) {
+      return NextResponse.json(
+        { error: "Only the primary host can unban participants." },
+        { status: 403 }
+      );
+    }
+    const targetName = (body.name ?? "").trim().toLowerCase();
+    const targetEmail = (body.email ?? "").trim().toLowerCase();
+    const nextBanned = (meeting.bannedEntries ?? []).filter((b) => {
+      if (targetEmail && b.email?.toLowerCase() === targetEmail) return false;
+      if (targetName && b.name.toLowerCase() === targetName) return false;
+      return true;
+    });
+    const updated = db.updateMeeting(clean, { bannedEntries: nextBanned });
+    db.logActivity({
+      userId: user.id,
+      category: "security",
+      action: "Participant unbanned",
+      detail: `Unbanned ${body.email || body.name || "participant"} from ${clean}`,
+      roomCode: clean,
+    });
     return NextResponse.json({ ok: true, meeting: updated });
   }
 
@@ -60,19 +225,119 @@ export async function POST(
       await Promise.all(
         participants.flatMap((p) =>
           p.tracks
-            .filter((t) => t.source === 1 && !t.muted)
+            .filter((t) => (t.source === 1 || t.type === 0) && !t.muted)
             .map((t) => svc.mutePublishedTrack(clean, p.identity, t.sid, true))
         )
       );
+      db.logActivity({
+        userId: user.id,
+        category: "meeting",
+        action: "Muted all participants",
+        detail: `Muted microphones in room ${clean}`,
+        roomCode: clean,
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === "end_meeting") {
+      if (meeting && !isHost) {
+        return NextResponse.json(
+          { error: "Only the primary host can end the meeting for everyone." },
+          { status: 403 }
+        );
+      }
+      if (meeting) {
+        db.updateMeeting(clean, { endedAt: new Date().toISOString() });
+      }
+      await svc.deleteRoom(clean).catch(() => {});
+      db.logActivity({
+        userId: user.id,
+        category: "meeting",
+        action: "Ended meeting",
+        detail: `Closed room ${clean} for all participants`,
+        roomCode: clean,
+      });
       return NextResponse.json({ ok: true });
     }
 
     if (!body.identity) {
-      return NextResponse.json({ error: "Participant identity required." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Participant identity required." },
+        { status: 400 }
+      );
+    }
+
+    if (body.action === "ban") {
+      if (meeting && !isHost) {
+        return NextResponse.json(
+          { error: "Only the primary host can ban participants." },
+          { status: 403 }
+        );
+      }
+      let targetName = (body.name ?? "").trim() || body.identity;
+      let targetEmail = (body.email ?? "").trim().toLowerCase() || undefined;
+      try {
+        const list = await svc.listParticipants(clean);
+        const found = list.find((p) => p.identity === body.identity);
+        if (found) {
+          targetName = found.name || targetName;
+          if (found.metadata) {
+            const meta = JSON.parse(found.metadata) as { email?: string };
+            if (meta.email) targetEmail = meta.email.toLowerCase();
+          }
+        }
+      } catch {
+        // Proceed with provided metadata even if list fails.
+      }
+      if (meeting) {
+        const existing = meeting.bannedEntries ?? [];
+        const updated = db.updateMeeting(clean, {
+          bannedEntries: [
+            ...existing,
+            {
+              identity: body.identity,
+              email: targetEmail,
+              name: targetName,
+              bannedAt: new Date().toISOString(),
+            },
+          ],
+        });
+        await svc.removeParticipant(clean, body.identity).catch(() => {});
+        db.logActivity({
+          userId: user.id,
+          category: "security",
+          action: "Participant banned",
+          detail: `Banned ${targetName}${targetEmail ? ` (${targetEmail})` : ""} from ${clean}`,
+          roomCode: clean,
+        });
+        return NextResponse.json({ ok: true, meeting: updated });
+      }
+      await svc.removeParticipant(clean, body.identity).catch(() => {});
+      return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === "mute_one") {
+      const participants = await svc.listParticipants(clean);
+      const target = participants.find((p) => p.identity === body.identity);
+      if (target) {
+        await Promise.all(
+          target.tracks
+            .filter((t) => (t.source === 1 || t.type === 0) && !t.muted)
+            .map((t) => svc.mutePublishedTrack(clean, target.identity, t.sid, true))
+        );
+      }
+      return NextResponse.json({ ok: true });
     }
 
     if (body.action === "kick") {
       await svc.removeParticipant(clean, body.identity);
+      db.logActivity({
+        userId: user.id,
+        category: "security",
+        action: "Participant removed",
+        detail: `Removed ${body.identity} from ${clean}`,
+        roomCode: clean,
+      });
       return NextResponse.json({ ok: true });
     }
 

@@ -31,4 +31,6 @@ next-env.d.ts
 
 # local dev json store
 .meetat-data/
+/.github
+/.agent
 

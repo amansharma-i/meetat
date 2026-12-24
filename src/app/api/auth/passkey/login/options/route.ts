@@ -1,0 +1,50 @@
+import crypto from "crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/store";
+import { hashToken } from "@/lib/auth/crypto";
+import { bufferToBase64Url, getRpIdFromRequest } from "@/lib/auth/passkey";
+import { guardApiRequest } from "@/lib/security/guard";
+
+export const runtime = "nodejs";
+
+export async function POST(request: NextRequest) {
+  const blocked = guardApiRequest(request, {
+    bucket: "passkey-login-opts",
+    maxRequests: 20,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
+  const body = (await request.json().catch(() => ({}))) as { email?: string };
+  const email = (body.email ?? "").trim().toLowerCase();
+  const challenge = bufferToBase64Url(crypto.randomBytes(32));
+  const rpId = getRpIdFromRequest(request.headers.get("host"));
+
+  const user = email ? db.findUserByEmail(email) : undefined;
+  // Store challenge scoped to email or "__discoverable__"
+  db.createToken({
+    email: user ? user.email : "__discoverable__",
+    purpose: "passkey_login",
+    codeHash: hashToken(challenge),
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+  });
+
+  const allowCredentials = user
+    ? db.listPasskeysByUser(user.id).map((p) => ({
+        id: p.credentialId,
+        type: "public-key" as const,
+        transports: p.transports,
+      }))
+    : undefined;
+
+  return NextResponse.json({
+    challenge,
+    rpId,
+    timeout: 60000,
+    userVerification: "preferred",
+    allowCredentials:
+      allowCredentials && allowCredentials.length > 0
+        ? allowCredentials
+        : undefined,
+  });
+}

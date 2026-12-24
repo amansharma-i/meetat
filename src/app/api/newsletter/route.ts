@@ -3,6 +3,7 @@ import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { guardApiRequest } from "@/lib/security/guard";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
+import { sendNewsletterConfirmationEmail } from "@/lib/auth/email";
 
 export const runtime = "nodejs";
 
@@ -71,9 +72,27 @@ export async function POST(request: NextRequest) {
       writeSubscribers(list);
     }
 
+    let emailSent = false;
+    let provider: string | undefined;
+    try {
+      const mail = await sendNewsletterConfirmationEmail(email);
+      emailSent = mail.sent;
+      provider = mail.provider;
+    } catch (err) {
+      console.error("[MeetAt newsletter] Email confirmation failed:", err);
+    }
+
     return NextResponse.json({
       ok: true,
+      subscribed: true,
       alreadySubscribed: exists,
+      emailSent,
+      provider,
+      message: exists
+        ? "You're already subscribed! We've re-sent your confirmation note."
+        : emailSent
+        ? "You're subscribed! Check your inbox for your confirmation email."
+        : "You're subscribed! Thanks for joining MeetAt updates.",
     });
   } catch {
     return NextResponse.json(
