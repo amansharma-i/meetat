@@ -23,8 +23,16 @@ export function middleware(request: NextRequest) {
     return new NextResponse("Forbidden", { status: 403 });
   }
 
-  if (search && QUERY_ATTACK_REGEX.test(decodeURIComponent(search))) {
-    return new NextResponse("Forbidden — suspicious query blocked", { status: 403 });
+  if (search) {
+    let decodedSearch = search;
+    try {
+      decodedSearch = decodeURIComponent(search);
+    } catch {
+      // Malformed percent-encoding: inspect the raw query string instead of throwing.
+    }
+    if (QUERY_ATTACK_REGEX.test(decodedSearch)) {
+      return new NextResponse("Forbidden — suspicious query blocked", { status: 403 });
+    }
   }
 
   const response = NextResponse.next();

@@ -18,8 +18,16 @@ export function verifyPassword(password: string, stored: string): boolean {
 }
 
 export function hashToken(raw: string): string {
-  const secret = process.env.AUTH_SECRET || "meetat-dev-secret-change-in-prod";
-  return crypto.createHmac("sha256", secret).update(raw).digest("hex");
+  const secret = process.env.AUTH_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("AUTH_SECRET environment variable is required in production.");
+    }
+  }
+  return crypto
+    .createHmac("sha256", secret || "meetat-dev-secret-change-in-prod")
+    .update(raw)
+    .digest("hex");
 }
 
 export function generateSessionToken(): string {
@@ -101,27 +109,37 @@ function hotp(secretBase32: string, counter: number, digits = 6): string {
   return String(code % 10 ** digits).padStart(digits, "0");
 }
 
+export function findMatchingTotpStep(
+  secretBase32: string,
+  code: string,
+  windowSteps = 1,
+  periodSeconds = 30
+): number | null {
+  const normalized = code.replace(/\s+/g, "");
+  if (!/^\d{6}$/.test(normalized)) return null;
+  const currentCounter = Math.floor(Date.now() / 1000 / periodSeconds);
+  const candidate = Buffer.from(normalized);
+
+  for (let offset = -windowSteps; offset <= windowSteps; offset++) {
+    const step = currentCounter + offset;
+    const expected = Buffer.from(hotp(secretBase32, step));
+    if (
+      expected.length === candidate.length &&
+      crypto.timingSafeEqual(expected, candidate)
+    ) {
+      return step;
+    }
+  }
+  return null;
+}
+
 export function verifyTotp(
   secretBase32: string,
   code: string,
   windowSteps = 1,
   periodSeconds = 30
 ): boolean {
-  const normalized = code.replace(/\s+/g, "");
-  if (!/^\d{6}$/.test(normalized)) return false;
-  const currentCounter = Math.floor(Date.now() / 1000 / periodSeconds);
-  const candidate = Buffer.from(normalized);
-
-  for (let offset = -windowSteps; offset <= windowSteps; offset++) {
-    const expected = Buffer.from(hotp(secretBase32, currentCounter + offset));
-    if (
-      expected.length === candidate.length &&
-      crypto.timingSafeEqual(expected, candidate)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return findMatchingTotpStep(secretBase32, code, windowSteps, periodSeconds) !== null;
 }
 
 export function buildOtpAuthUri(email: string, secretBase32: string): string {

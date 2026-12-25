@@ -150,5 +150,7 @@ export async function loginWithPasskey(email?: string) {
   if (!verifyRes.ok) {
     throw new Error(verified.error || "Passkey sign-in failed.");
   }
-  return verified.user;
+  return verified as
+    | { ok: true; user: { id: string; email: string; name: string } }
+    | { ok: true; requires2fa: true; email: string; challengeToken: string };
 }

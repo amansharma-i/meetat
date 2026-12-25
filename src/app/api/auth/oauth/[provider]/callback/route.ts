@@ -1,23 +1,46 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { createSessionCookie } from "@/lib/auth/session";
+import { generateSessionToken, hashToken } from "@/lib/auth/crypto";
 
 export const runtime = "nodejs";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+
+function stateCookieName(provider: string) {
+  return `meetat_oauth_state_${provider}`;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function redirectAndClearState(url: string, provider: string): NextResponse {
+  const res = NextResponse.redirect(url);
+  res.cookies.delete(stateCookieName(provider));
+  return res;
+}
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ provider: string }> }
 ) {
   const { provider } = await context.params;
+  if (provider !== "google" && provider !== "github") {
+    return NextResponse.redirect(`${SITE_URL}/login?error=Unsupported+provider`);
+  }
+
   const code = request.nextUrl.searchParams.get("code");
   const state = request.nextUrl.searchParams.get("state");
-  const savedState = request.cookies.get("meetat_oauth_state")?.value;
+  const savedState = request.cookies.get(stateCookieName(provider))?.value;
 
-  if (!code || !state || !savedState || state !== savedState) {
-    return NextResponse.redirect(
-      `${SITE_URL}/login?error=${encodeURIComponent("OAuth state mismatch. Please try again.")}`
+  if (!code || !state || !savedState || !safeEqual(state, savedState)) {
+    return redirectAndClearState(
+      `${SITE_URL}/login?error=${encodeURIComponent("OAuth state mismatch. Please try again.")}`,
+      provider
     );
   }
 
@@ -49,14 +72,18 @@ export async function GET(
       const profile = (await profileRes.json()) as {
         sub: string;
         email: string;
+        email_verified?: boolean;
         name?: string;
         picture?: string;
       };
+      if (!profile.email_verified) {
+        throw new Error("Google account email is not verified");
+      }
       providerAccountId = profile.sub;
       email = (profile.email || "").toLowerCase();
       name = profile.name || email.split("@")[0];
       avatarUrl = profile.picture ?? null;
-    } else if (provider === "github") {
+    } else {
       const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
         method: "POST",
         headers: {
@@ -80,31 +107,27 @@ export async function GET(
         id: number;
         login: string;
         name?: string | null;
-        email?: string | null;
         avatar_url?: string;
       };
       providerAccountId = String(profile.id);
       name = profile.name || profile.login;
       avatarUrl = profile.avatar_url ?? null;
-      email = (profile.email || "").toLowerCase();
 
-      if (!email) {
-        const emailsRes = await fetch("https://api.github.com/user/emails", {
-          headers: { Authorization: `Bearer ${tokenData.access_token}` },
-        });
-        const emails = (await emailsRes.json()) as Array<{
-          email: string;
-          primary: boolean;
-          verified: boolean;
-        }>;
-        const primary =
-          emails.find((e) => e.primary && e.verified) ||
-          emails.find((e) => e.verified) ||
-          emails[0];
-        email = (primary?.email || "").toLowerCase();
-      }
-    } else {
-      return NextResponse.redirect(`${SITE_URL}/login?error=Unsupported+provider`);
+      // Only accept an email that GitHub reports as verified and primary (or first verified).
+      const emailsRes = await fetch("https://api.github.com/user/emails", {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      const emails = (await emailsRes.json()) as Array<{
+        email: string;
+        primary: boolean;
+        verified: boolean;
+      }>;
+      const verifiedEmails = Array.isArray(emails)
+        ? emails.filter((e) => e && e.verified)
+        : [];
+      const primary =
+        verifiedEmails.find((e) => e.primary) || verifiedEmails[0] || null;
+      email = (primary?.email || "").toLowerCase();
     }
 
     if (!email) {
@@ -113,8 +136,8 @@ export async function GET(
 
     const typedProvider = provider as "google" | "github";
     let user =
-      await db.findUserByProvider(typedProvider, providerAccountId) ||
-      await db.findUserByEmail(email);
+      (await db.findUserByProvider(typedProvider, providerAccountId)) ||
+      (await db.findUserByEmail(email));
 
     if (!user) {
       user = await db.createUser({
@@ -129,28 +152,64 @@ export async function GET(
         recoveryCodeHashes: [],
       });
     } else {
+      const wasUnverified = !user.emailVerifiedAt;
       const hasLink = user.providers.some(
         (p) => p.provider === typedProvider && p.providerAccountId === providerAccountId
       );
       const nextProviders = hasLink
         ? user.providers
         : [...user.providers, { provider: typedProvider, providerAccountId }];
-      await db.updateUser(user.id, {
+      const patch: Partial<typeof user> = {
         providers: nextProviders,
         emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
         // Always refresh social profile picture from Google/GitHub when available
         avatarUrl: avatarUrl ?? user.avatarUrl,
+      };
+      // If the account was only an unverified email/password signup, drop those
+      // unverified credentials and any sessions/tokens so a squatter cannot keep access.
+      if (wasUnverified) {
+        patch.passwordHash = null;
+        patch.twoFactorEnabled = false;
+        patch.twoFactorSecret = null;
+        patch.recoveryCodeHashes = [];
+      }
+      const updated = await db.updateUser(user.id, patch);
+      if (updated) user = updated;
+      if (wasUnverified) {
+        await db.deleteSessionsByUserId(user.id);
+        await db.consumeTokensByEmail(email);
+      }
+    }
+
+    if (user.twoFactorEnabled && user.twoFactorSecret) {
+      const challengeToken = generateSessionToken();
+      await db.createToken({
+        email: user.email,
+        purpose: "two_factor_challenge",
+        codeHash: hashToken(challengeToken),
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
       });
+      const res = redirectAndClearState(
+        `${SITE_URL}/login?step=2fa&email=${encodeURIComponent(user.email)}`,
+        provider
+      );
+      res.cookies.set("meetat_2fa_challenge", challengeToken, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: 300,
+      });
+      return res;
     }
 
     await createSessionCookie(user.id, request.headers.get("user-agent"));
-    const res = NextResponse.redirect(`${SITE_URL}/dashboard`);
-    res.cookies.delete("meetat_oauth_state");
-    return res;
+    return redirectAndClearState(`${SITE_URL}/dashboard`, provider);
   } catch (err) {
     console.error("OAuth callback error:", err);
-    return NextResponse.redirect(
-      `${SITE_URL}/login?error=${encodeURIComponent("Could not complete social sign-in.")}`
+    return redirectAndClearState(
+      `${SITE_URL}/login?error=${encodeURIComponent("Could not complete social sign-in.")}`,
+      provider
     );
   }
 }

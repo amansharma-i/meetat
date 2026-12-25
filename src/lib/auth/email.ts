@@ -24,6 +24,9 @@ export async function sendEmail(payload: EmailPayload): Promise<{
     process.env.RESEND_FROM_EMAIL?.trim() || "MeetAt <onboarding@resend.dev>";
 
   if (!apiKey) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("RESEND_API_KEY is not configured; cannot send email in production.");
+    }
     console.info(
       `[MeetAt email:dev-log] To: ${payload.to} | Subject: ${payload.subject}\n${payload.text}`
     );

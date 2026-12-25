@@ -19,17 +19,58 @@ export function getRpIdFromRequest(hostHeader: string | null): string {
   return hostHeader.split(":")[0].trim().toLowerCase() || "localhost";
 }
 
+// Derive the expected WebAuthn RP ID and origin from configuration rather than
+// trusting the request Host header. Falls back to the request host only when
+// NEXT_PUBLIC_SITE_URL is not configured (local development).
+export function getWebAuthnConfig(headers?: Headers): {
+  rpId: string;
+  origin: string;
+} {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (siteUrl) {
+    try {
+      const parsed = new URL(siteUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return { rpId: parsed.hostname.toLowerCase(), origin: parsed.origin };
+      }
+    } catch {
+      // Fall through to request header fallback.
+    }
+  }
+  const host = headers?.get("host")?.split(",")[0]?.trim().toLowerCase();
+  if (host) {
+    const forwardedProto = headers
+      ?.get("x-forwarded-proto")
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
+    const local = host.startsWith("localhost") || host.startsWith("127.0.0.1");
+    const proto = forwardedProto || (local ? "http" : "https");
+    try {
+      const parsed = new URL(`${proto}://${host}`);
+      return { rpId: parsed.hostname.toLowerCase(), origin: parsed.origin };
+    } catch {
+      // Ignore malformed host header.
+    }
+  }
+  return { rpId: "localhost", origin: "http://localhost:3000" };
+}
+
 export function isValidOrigin(
   clientOrigin: string,
-  expectedRpId: string
+  expectedOrigin: string
 ): boolean {
   try {
-    const parsed = new URL(clientOrigin);
-    const host = parsed.hostname.toLowerCase();
-    if (host === expectedRpId) return true;
+    const client = new URL(clientOrigin);
+    const expected = new URL(expectedOrigin);
+    if (client.origin === expected.origin) return true;
+    const host = client.hostname.toLowerCase();
+    const expectedRpId = expected.hostname.toLowerCase();
+    // Local development: tolerate localhost / 127.0.0.1 host aliases on the same port.
     if (
       (expectedRpId === "localhost" || expectedRpId === "127.0.0.1") &&
-      (host === "localhost" || host === "127.0.0.1")
+      (host === "localhost" || host === "127.0.0.1") &&
+      client.port === expected.port
     ) {
       return true;
     }
@@ -41,8 +82,9 @@ export function isValidOrigin(
 
 export function verifyAuthenticatorDataFlags(
   authData: Buffer,
-  expectedRpId: string
-): { ok: boolean; counter: number; reason?: string } {
+  expectedRpId: string,
+  options?: { requireUserVerification?: boolean; requireAttestation?: boolean }
+): { ok: boolean; counter: number; flags?: number; reason?: string } {
   if (authData.length < 37) {
     return { ok: false, counter: 0, reason: "Invalid authenticator data length." };
   }
@@ -58,9 +100,53 @@ export function verifyAuthenticatorDataFlags(
   if (!userPresent) {
     return { ok: false, counter: 0, reason: "User presence flag missing." };
   }
+  if (options?.requireUserVerification && (flags & 0x04) === 0) {
+    return {
+      ok: false,
+      counter: 0,
+      reason: "User verification was required for this passkey.",
+    };
+  }
+  if (options?.requireAttestation && (flags & 0x40) === 0) {
+    return {
+      ok: false,
+      counter: 0,
+      reason: "Attested credential data missing from registration.",
+    };
+  }
 
   const counter = authData.readUInt32BE(33);
-  return { ok: true, counter };
+  return { ok: true, counter, flags };
+}
+
+export function validatePasskeyPublicKey(
+  publicKeySpkiBase64: string,
+  algorithm: number
+): boolean {
+  try {
+    const spkiDer = Buffer.from(publicKeySpkiBase64, "base64");
+    if (spkiDer.length < 32) return false;
+    const key = crypto.createPublicKey({
+      key: spkiDer,
+      format: "der",
+      type: "spki",
+    });
+    if (algorithm === -7) {
+      return (
+        key.asymmetricKeyType === "ec" &&
+        key.asymmetricKeyDetails?.namedCurve === "prime256v1"
+      );
+    }
+    if (algorithm === -257) {
+      return (
+        key.asymmetricKeyType === "rsa" &&
+        (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export function verifyWebAuthnAssertionSignature(params: {

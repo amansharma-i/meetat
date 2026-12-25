@@ -113,6 +113,15 @@ export function checkRateLimit(
   const now = Date.now();
   const history = (rateBuckets.get(key) ?? []).filter((t) => now - t < windowMs);
 
+  // Opportunistically drop stale buckets so spoofed/unique IPs cannot grow memory without bound.
+  if (rateBuckets.size > 5000) {
+    for (const [k, entries] of rateBuckets) {
+      if (entries.length === 0 || now - entries[entries.length - 1] > 10 * 60 * 1000) {
+        rateBuckets.delete(k);
+      }
+    }
+  }
+
   if (history.length >= maxRequests) {
     rateBuckets.set(key, history);
     return { allowed: false, remaining: 0 };
@@ -121,6 +130,44 @@ export function checkRateLimit(
   history.push(now);
   rateBuckets.set(key, history);
   return { allowed: true, remaining: Math.max(0, maxRequests - history.length) };
+}
+
+// Per-account verification attempt throttle (OTP/2FA/password-reset brute-force protection).
+const authFailures = new Map<string, number[]>();
+
+export function isAuthThrottled(
+  key: string,
+  maxAttempts = 5,
+  windowMs = 15 * 60 * 1000
+): boolean {
+  const now = Date.now();
+  const recent = (authFailures.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (recent.length === 0) {
+    authFailures.delete(key);
+  } else {
+    authFailures.set(key, recent);
+  }
+  if (authFailures.size > 5000) {
+    const cutoff = now - 60 * 60 * 1000;
+    for (const [k, entries] of authFailures) {
+      if (entries.length === 0 || entries[entries.length - 1] < cutoff) {
+        authFailures.delete(k);
+      }
+    }
+  }
+  return recent.length >= maxAttempts;
+}
+
+export function noteAuthFailure(key: string, windowMs = 15 * 60 * 1000): number {
+  const now = Date.now();
+  const recent = (authFailures.get(key) ?? []).filter((t) => now - t < windowMs);
+  recent.push(now);
+  authFailures.set(key, recent);
+  return recent.length;
+}
+
+export function clearAuthFailures(key: string): void {
+  authFailures.delete(key);
 }
 
 export async function inspectPayloadForAttack(

@@ -4,11 +4,13 @@ import { db } from "@/lib/store";
 import { hashToken } from "@/lib/auth/crypto";
 import {
   base64UrlToBuffer,
-  getRpIdFromRequest,
+  getWebAuthnConfig,
   isValidOrigin,
   parseClientData,
+  validatePasskeyPublicKey,
   verifyAuthenticatorDataFlags,
 } from "@/lib/auth/passkey";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
@@ -19,7 +21,16 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const rawText = await request.text();
+    const blocked = await guardApiRequest(request, {
+      bucket: "passkey-register-verify",
+      maxRequests: 15,
+      windowMs: 60_000,
+      rawBody: rawText,
+    });
+    if (blocked) return blocked;
+
+    const body = JSON.parse(rawText) as {
       credentialId?: string;
       publicKeySpkiBase64?: string;
       algorithm?: number;
@@ -40,14 +51,20 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (!/^[A-Za-z0-9_-]{16,1024}$/.test(body.credentialId)) {
+      return NextResponse.json({ error: "Invalid credential identifier." }, { status: 400 });
+    }
+    if (body.algorithm !== -7 && body.algorithm !== -257) {
+      return NextResponse.json({ error: "Unsupported passkey algorithm." }, { status: 400 });
+    }
 
     const clientData = parseClientData(body.clientDataJSON);
     if (!clientData || clientData.type !== "webauthn.create") {
       return NextResponse.json({ error: "Invalid client data." }, { status: 400 });
     }
 
-    const rpId = getRpIdFromRequest(request.headers.get("host"));
-    if (!isValidOrigin(clientData.origin, rpId)) {
+    const { rpId, origin } = getWebAuthnConfig(request.headers);
+    if (!isValidOrigin(clientData.origin, origin)) {
       return NextResponse.json({ error: "Invalid origin." }, { status: 403 });
     }
 
@@ -65,7 +82,8 @@ export async function POST(request: NextRequest) {
 
     const authCheck = verifyAuthenticatorDataFlags(
       base64UrlToBuffer(body.authenticatorData),
-      rpId
+      rpId,
+      { requireUserVerification: true, requireAttestation: true }
     );
     if (!authCheck.ok) {
       return NextResponse.json(
@@ -74,12 +92,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const algorithm = body.algorithm === -257 ? -257 : -7;
+    if (!validatePasskeyPublicKey(body.publicKeySpkiBase64, body.algorithm)) {
+      return NextResponse.json(
+        { error: "Invalid passkey public key for the chosen algorithm." },
+        { status: 400 }
+      );
+    }
+
+    const existingCredential = await db.findPasskeyByCredentialId(body.credentialId);
+    if (existingCredential) {
+      return NextResponse.json(
+        { error: "This passkey is already registered." },
+        { status: 409 }
+      );
+    }
+
     const saved = await db.createPasskey({
       userId: user.id,
       credentialId: body.credentialId,
       publicKeySpkiBase64: body.publicKeySpkiBase64,
-      algorithm,
+      algorithm: body.algorithm,
       counter: authCheck.counter,
       label: (body.label ?? "Device Passkey").trim().slice(0, 48) || "Device Passkey",
       transports: Array.isArray(body.transports) ? body.transports : undefined,
@@ -111,6 +143,13 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err) {
+    const code = (err as { code?: number })?.code;
+    if (code === 11000) {
+      return NextResponse.json(
+        { error: "This passkey is already registered." },
+        { status: 409 }
+      );
+    }
     console.error("Passkey register error:", err);
     return NextResponse.json(
       { error: "Could not register passkey." },

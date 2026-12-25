@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, getPublicUser } from "@/lib/store";
-import { hashToken, verifyTotp } from "@/lib/auth/crypto";
+import { findMatchingTotpStep, hashToken } from "@/lib/auth/crypto";
 import { createSessionCookie } from "@/lib/auth/session";
 import { guardApiRequest } from "@/lib/security/guard";
-import { getClientIp, recordStrike } from "@/lib/security/defense";
+import {
+  clearAuthFailures,
+  getClientIp,
+  isAuthThrottled,
+  noteAuthFailure,
+  recordStrike,
+} from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
@@ -25,7 +31,8 @@ export async function POST(request: NextRequest) {
     };
 
     const email = (body.email ?? "").trim().toLowerCase();
-    const challengeToken = body.challengeToken ?? "";
+    const challengeToken =
+      body.challengeToken || request.cookies.get("meetat_2fa_challenge")?.value || "";
     const rawCode = (body.code ?? "").trim().toUpperCase().replace(/\s+/g, "");
 
     if (!email || !challengeToken || !rawCode) {
@@ -35,36 +42,47 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const throttleKey = `2fa:${email}`;
+    if (isAuthThrottled(throttleKey)) {
+      return NextResponse.json(
+        { error: "Too many invalid verification attempts. Please log in again later." },
+        { status: 429 }
+      );
+    }
+
     const user = await db.findUserByEmail(email);
     if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
       return NextResponse.json({ error: "Invalid verification request." }, { status: 400 });
     }
 
-    const challengeOk = await db.consumeMatchingToken(
+    // Validate the challenge without consuming it yet so a typo doesn't burn the sign-in.
+    const challenge = await db.findValidToken(
       email,
       "two_factor_challenge",
       hashToken(challengeToken)
     );
-    if (!challengeOk) {
+    if (!challenge) {
       return NextResponse.json(
         { error: "Your sign-in challenge expired. Please log in again." },
         { status: 401 }
       );
     }
 
-    let verified = verifyTotp(user.twoFactorSecret, rawCode);
-
-    if (!verified) {
-      const candidateHash = hashToken(rawCode);
-      const matchIdx = user.recoveryCodeHashes.indexOf(candidateHash);
-      if (matchIdx !== -1) {
-        verified = true;
-        const remaining = user.recoveryCodeHashes.filter((_, i) => i !== matchIdx);
-        await db.updateUser(user.id, { recoveryCodeHashes: remaining });
-      }
+    let verified = false;
+    const matchedStep = findMatchingTotpStep(user.twoFactorSecret, rawCode);
+    if (matchedStep !== null) {
+      // Atomic replay protection: each TOTP time step can only be used once.
+      verified = await db.consumeTotpStep(user.id, matchedStep);
     }
 
     if (!verified) {
+      // Atomic single-use recovery code consumption.
+      const candidateHash = hashToken(rawCode);
+      verified = await db.pullRecoveryCodeHash(user.id, candidateHash);
+    }
+
+    if (!verified) {
+      noteAuthFailure(throttleKey);
       await recordStrike(
         getClientIp(request.headers),
         "brute_force",
@@ -78,8 +96,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const consumed = await db.consumeTokenById(challenge.id);
+    if (!consumed) {
+      return NextResponse.json(
+        { error: "Your sign-in challenge expired. Please log in again." },
+        { status: 401 }
+      );
+    }
+    clearAuthFailures(throttleKey);
+
+    const freshUser = (await db.findUserById(user.id)) ?? user;
     await createSessionCookie(user.id, request.headers.get("user-agent"));
-    return NextResponse.json({ ok: true, user: getPublicUser(user) });
+    const res = NextResponse.json({ ok: true, user: getPublicUser(freshUser) });
+    res.cookies.delete("meetat_2fa_challenge");
+    return res;
   } catch (err) {
     console.error("2FA verify error:", err);
     return NextResponse.json({ error: "Could not verify 2FA code." }, { status: 500 });

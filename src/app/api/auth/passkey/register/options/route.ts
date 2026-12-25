@@ -3,18 +3,26 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { db } from "@/lib/store";
 import { hashToken } from "@/lib/auth/crypto";
-import { bufferToBase64Url, getRpIdFromRequest } from "@/lib/auth/passkey";
+import { bufferToBase64Url, getWebAuthnConfig } from "@/lib/auth/passkey";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "passkey-register-opts",
+    maxRequests: 20,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const challenge = bufferToBase64Url(crypto.randomBytes(32));
-  const rpId = getRpIdFromRequest(request.headers.get("host"));
+  const { rpId } = getWebAuthnConfig(request.headers);
 
   await db.createToken({
     email: user.email,
@@ -43,7 +51,7 @@ export async function POST(request: NextRequest) {
     timeout: 60000,
     authenticatorSelection: {
       residentKey: "preferred",
-      userVerification: "preferred",
+      userVerification: "required",
     },
     excludeCredentials: existing,
   });

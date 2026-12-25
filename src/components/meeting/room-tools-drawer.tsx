@@ -282,7 +282,7 @@ export function RoomToolsDrawer({
   });
 
   return (
-    <aside className="flex h-full w-full max-w-[360px] shrink-0 flex-col border-l border-hairline bg-studio-bg/95 backdrop-blur-xl max-md:fixed max-md:inset-y-14 max-md:right-0 max-md:z-30">
+    <aside className="flex h-full w-full max-w-[360px] shrink-0 flex-col border-l border-hairline bg-studio-bg/95 backdrop-blur-xl max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-20 max-md:shadow-[-18px_0_40px_rgba(0,0,0,0.35)]">
       {/* Header + close */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-3">
         <span className="text-[13px] font-medium text-studio-text capitalize">
@@ -302,7 +302,7 @@ export function RoomToolsDrawer({
             type="button"
             onClick={() => setDrawer(null)}
             aria-label="Close panel"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-studio-muted hover:bg-studio-raised hover:text-studio-text cursor-pointer"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-studio-muted hover:bg-studio-raised hover:text-studio-text cursor-pointer"
           >
             <X className="h-4 w-4" strokeWidth={1.6} />
           </button>

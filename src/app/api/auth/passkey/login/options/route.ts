@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { hashToken } from "@/lib/auth/crypto";
-import { bufferToBase64Url, getRpIdFromRequest } from "@/lib/auth/passkey";
+import { bufferToBase64Url, getWebAuthnConfig } from "@/lib/auth/passkey";
 import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
@@ -18,16 +18,20 @@ export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as { email?: string };
   const email = (body.email ?? "").trim().toLowerCase();
   const challenge = bufferToBase64Url(crypto.randomBytes(32));
-  const rpId = getRpIdFromRequest(request.headers.get("host"));
+  const { rpId } = getWebAuthnConfig(request.headers);
 
   const user = email ? await db.findUserByEmail(email) : undefined;
-  // Store challenge scoped to email or "__discoverable__"
-  await db.createToken({
-    email: user ? user.email : "__discoverable__",
-    purpose: "passkey_login",
-    codeHash: hashToken(challenge),
-    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-  });
+  // Store challenge scoped to email or "__discoverable__".
+  // Login option requests must not invalidate another in-progress challenge.
+  await db.createToken(
+    {
+      email: user ? user.email : "__discoverable__",
+      purpose: "passkey_login",
+      codeHash: hashToken(challenge),
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+    },
+    { replaceExisting: false }
+  );
 
   const allowCredentials = user
     ? (await db.listPasskeysByUser(user.id)).map((p) => ({
@@ -41,7 +45,7 @@ export async function POST(request: NextRequest) {
     challenge,
     rpId,
     timeout: 60000,
-    userVerification: "preferred",
+    userVerification: "required",
     allowCredentials:
       allowCredentials && allowCredentials.length > 0
         ? allowCredentials

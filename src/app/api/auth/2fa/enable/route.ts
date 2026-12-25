@@ -6,10 +6,20 @@ import {
   verifyTotp,
 } from "@/lib/auth/crypto";
 import { db } from "@/lib/store";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
+  const rawText = await request.text();
+  const blocked = await guardApiRequest(request, {
+    bucket: "auth-2fa-enable",
+    maxRequests: 10,
+    windowMs: 60_000,
+    rawBody: rawText,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -21,7 +31,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const body = (await request.json()) as { code?: string };
+  const body = JSON.parse(rawText) as { code?: string };
   const code = (body.code ?? "").replace(/\s+/g, "");
 
   if (!verifyTotp(user.twoFactorSecret, code)) {
@@ -35,6 +45,7 @@ export async function POST(request: NextRequest) {
   await db.updateUser(user.id, {
     twoFactorEnabled: true,
     recoveryCodeHashes: recoveryCodes.map((c) => hashToken(c)),
+    lastTotpCounter: null,
   });
 
   return NextResponse.json({

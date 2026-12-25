@@ -16,6 +16,7 @@ export type UserRecord = {
   twoFactorEnabled: boolean;
   twoFactorSecret: string | null;
   recoveryCodeHashes: string[];
+  lastTotpCounter?: number | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -271,12 +272,17 @@ export const db = {
     return rec;
   },
 
-  async updatePasskeyCounter(id: string, counter: number): Promise<void> {
+  async updatePasskeyCounter(
+    id: string,
+    expectedCounter: number,
+    counter: number
+  ): Promise<boolean> {
     const passkeys = await col<PasskeyCredentialRecord>("passkeys");
-    await passkeys.updateOne(
-      { id },
+    const res = await passkeys.updateOne(
+      { id, counter: expectedCounter },
       { $set: { counter, lastUsedAt: new Date().toISOString() } }
     );
+    return res.modifiedCount > 0;
   },
 
   async deletePasskey(id: string, userId: string): Promise<boolean> {
@@ -315,15 +321,23 @@ export const db = {
     await sessions.deleteOne({ tokenHash });
   },
 
+  async deleteSessionsByUserId(userId: string): Promise<void> {
+    const sessions = await col<SessionRecord>("sessions");
+    await sessions.deleteMany({ userId });
+  },
+
   async createToken(
-    input: Omit<VerificationTokenRecord, "id" | "createdAt" | "consumed">
+    input: Omit<VerificationTokenRecord, "id" | "createdAt" | "consumed">,
+    opts?: { replaceExisting?: boolean }
   ): Promise<VerificationTokenRecord> {
     const tokens = await col<VerificationTokenRecord>("tokens");
     const email = input.email.trim().toLowerCase();
-    await tokens.updateMany(
-      { email, purpose: input.purpose, consumed: false },
-      { $set: { consumed: true } }
-    );
+    if (opts?.replaceExisting !== false) {
+      await tokens.updateMany(
+        { email, purpose: input.purpose, consumed: false },
+        { $set: { consumed: true } }
+      );
+    }
     const rec: VerificationTokenRecord = {
       ...input,
       email,
@@ -333,6 +347,37 @@ export const db = {
     };
     await tokens.insertOne({ ...rec });
     return rec;
+  },
+
+  async findValidToken(
+    email: string,
+    purpose: TokenPurpose,
+    codeHash: string
+  ): Promise<VerificationTokenRecord | undefined> {
+    const tokens = await col<VerificationTokenRecord>("tokens");
+    const clean = email.trim().toLowerCase();
+    const now = new Date().toISOString();
+    return (
+      (await tokens.findOne(
+        {
+          email: clean,
+          purpose,
+          consumed: false,
+          codeHash,
+          expiresAt: { $gt: now },
+        },
+        NO_ID
+      )) ?? undefined
+    );
+  },
+
+  async consumeTokenById(id: string): Promise<boolean> {
+    const tokens = await col<VerificationTokenRecord>("tokens");
+    const res = await tokens.updateOne(
+      { id, consumed: false },
+      { $set: { consumed: true } }
+    );
+    return res.modifiedCount > 0;
   },
 
   async consumeMatchingToken(
@@ -354,6 +399,39 @@ export const db = {
       $set: { consumed: true },
     };
     const res = await tokens.updateOne(filter, update);
+    return res.modifiedCount > 0;
+  },
+
+  async consumeTokensByEmail(email: string): Promise<void> {
+    const tokens = await col<VerificationTokenRecord>("tokens");
+    await tokens.updateMany(
+      { email: email.trim().toLowerCase(), consumed: false },
+      { $set: { consumed: true } }
+    );
+  },
+
+  async pullRecoveryCodeHash(userId: string, codeHash: string): Promise<boolean> {
+    const users = await col<UserRecord>("users");
+    const res = await users.updateOne(
+      { id: userId, recoveryCodeHashes: codeHash },
+      { $pull: { recoveryCodeHashes: codeHash } }
+    );
+    return res.modifiedCount > 0;
+  },
+
+  async consumeTotpStep(userId: string, step: number): Promise<boolean> {
+    const users = await col<UserRecord>("users");
+    const res = await users.updateOne(
+      {
+        id: userId,
+        $or: [
+          { lastTotpCounter: { $exists: false } },
+          { lastTotpCounter: null },
+          { lastTotpCounter: { $lt: step } },
+        ],
+      },
+      { $set: { lastTotpCounter: step, updatedAt: new Date().toISOString() } }
+    );
     return res.modifiedCount > 0;
   },
 

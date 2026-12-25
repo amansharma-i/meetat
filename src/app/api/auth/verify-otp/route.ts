@@ -1,13 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, getPublicUser } from "@/lib/store";
-import { hashToken } from "@/lib/auth/crypto";
+import { generateSessionToken, hashToken } from "@/lib/auth/crypto";
 import { createSessionCookie } from "@/lib/auth/session";
+import { guardApiRequest } from "@/lib/security/guard";
+import {
+  clearAuthFailures,
+  isAuthThrottled,
+  noteAuthFailure,
+} from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { email?: string; code?: string };
+    const rawText = await request.text();
+    const blocked = await guardApiRequest(request, {
+      bucket: "auth-verify-otp",
+      maxRequests: 15,
+      windowMs: 60_000,
+      rawBody: rawText,
+    });
+    if (blocked) return blocked;
+
+    const body = JSON.parse(rawText) as { email?: string; code?: string };
     const email = (body.email ?? "").trim().toLowerCase();
     const code = (body.code ?? "").replace(/\s+/g, "");
 
@@ -18,13 +33,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const throttleKey = `otp:${email}`;
+    if (isAuthThrottled(throttleKey)) {
+      return NextResponse.json(
+        { error: "Too many invalid codes. Request a new code and try again later." },
+        { status: 429 }
+      );
+    }
+
     const valid = await db.consumeMatchingToken(email, "email_otp", hashToken(code));
     if (!valid) {
+      noteAuthFailure(throttleKey);
       return NextResponse.json(
         { error: "That code is invalid or expired." },
         { status: 400 }
       );
     }
+    clearAuthFailures(throttleKey);
 
     const user = await db.findUserByEmail(email);
     if (!user) {
@@ -34,12 +59,29 @@ export async function POST(request: NextRequest) {
     const updated = await db.updateUser(user.id, {
       emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
     });
+    const freshUser = updated ?? user;
 
-    await createSessionCookie(user.id, request.headers.get("user-agent"));
+    if (freshUser.twoFactorEnabled && freshUser.twoFactorSecret) {
+      const challengeToken = generateSessionToken();
+      await db.createToken({
+        email: freshUser.email,
+        purpose: "two_factor_challenge",
+        codeHash: hashToken(challengeToken),
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      });
+      return NextResponse.json({
+        ok: true,
+        requires2fa: true,
+        email: freshUser.email,
+        challengeToken,
+      });
+    }
+
+    await createSessionCookie(freshUser.id, request.headers.get("user-agent"));
 
     return NextResponse.json({
       ok: true,
-      user: updated ? getPublicUser(updated) : getPublicUser(user),
+      user: getPublicUser(freshUser),
     });
   } catch (err) {
     console.error("Verify OTP error:", err);

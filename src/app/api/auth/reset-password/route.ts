@@ -1,12 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { hashPassword, hashToken } from "@/lib/auth/crypto";
+import { guardApiRequest } from "@/lib/security/guard";
+import {
+  clearAuthFailures,
+  isAuthThrottled,
+  noteAuthFailure,
+} from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as {
+    const rawText = await request.text();
+    const blocked = await guardApiRequest(request, {
+      bucket: "auth-reset",
+      maxRequests: 12,
+      windowMs: 60_000,
+      rawBody: rawText,
+    });
+    if (blocked) return blocked;
+
+    const body = JSON.parse(rawText) as {
       email?: string;
       code?: string;
       password?: string;
@@ -28,13 +43,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const throttleKey = `reset:${email}`;
+    if (isAuthThrottled(throttleKey)) {
+      return NextResponse.json(
+        { error: "Too many invalid reset attempts. Request a new code and try again later." },
+        { status: 429 }
+      );
+    }
+
     const ok = await db.consumeMatchingToken(email, "password_reset", hashToken(code));
     if (!ok) {
+      noteAuthFailure(throttleKey);
       return NextResponse.json(
         { error: "That reset code is invalid or expired." },
         { status: 400 }
       );
     }
+    clearAuthFailures(throttleKey);
 
     const user = await db.findUserByEmail(email);
     if (!user) {
@@ -45,6 +70,9 @@ export async function POST(request: NextRequest) {
       passwordHash: hashPassword(password),
       emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
     });
+    // Revoke all existing sessions and pending tokens after a password reset.
+    await db.deleteSessionsByUserId(user.id);
+    await db.consumeTokensByEmail(email);
 
     return NextResponse.json({ ok: true });
   } catch (err) {

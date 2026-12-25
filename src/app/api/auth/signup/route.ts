@@ -2,12 +2,22 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { generateOtpCode, hashPassword, hashToken } from "@/lib/auth/crypto";
 import { sendOtpEmail } from "@/lib/auth/email";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as {
+    const rawText = await request.text();
+    const blocked = await guardApiRequest(request, {
+      bucket: "auth-signup",
+      maxRequests: 10,
+      windowMs: 60_000,
+      rawBody: rawText,
+    });
+    if (blocked) return blocked;
+
+    const body = JSON.parse(rawText) as {
       name?: string;
       email?: string;
       password?: string;
@@ -53,6 +63,8 @@ export async function POST(request: NextRequest) {
       });
     } else {
       await db.updateUser(existing.id, { name, passwordHash });
+      await db.deleteSessionsByUserId(existing.id);
+      await db.consumeTokensByEmail(email);
     }
 
     const code = generateOtpCode(6);

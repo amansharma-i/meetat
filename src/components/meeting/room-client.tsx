@@ -36,6 +36,7 @@ import {
   SlidersHorizontal,
   Smile,
   Subtitles,
+  SwitchCamera,
   Unlock,
   Users,
   Video,
@@ -305,10 +306,10 @@ function ParticipantVideoTile({
           onClick={onTogglePin}
           aria-label={pinned ? "Unpin participant" : "Pin participant"}
           className={cn(
-            "absolute left-2.5 top-2.5 inline-flex h-7 w-7 items-center justify-center rounded-[7px] bg-studio-deep/75 backdrop-blur-md transition-opacity cursor-pointer",
+            "absolute left-2.5 top-2.5 inline-flex h-8 w-8 items-center justify-center rounded-[8px] bg-studio-deep/75 backdrop-blur-md transition-opacity cursor-pointer sm:h-7 sm:w-7",
             pinned
               ? "opacity-100 text-amber"
-              : "opacity-0 group-hover:opacity-100 text-studio-secondary hover:text-studio-text"
+              : "opacity-100 text-studio-secondary hover:text-studio-text sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
           )}
         >
           <Pin className="h-3.5 w-3.5" strokeWidth={1.7} />
@@ -696,6 +697,10 @@ function ActiveMeetingRoom({
 
   // Identity, Devices & Personalization
   const [devPrefs, setDevPrefs] = useState<DevicePreferences>(loadDevicePreferences);
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [activeCamId, setActiveCamId] = useState("");
+  const [switchingCam, setSwitchingCam] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [localName, setLocalName] = useState(session.name);
   const [renameDraft, setRenameDraft] = useState(session.name);
   const [nameOverrides, setNameOverrides] = useState<Record<string, string>>({});
@@ -740,6 +745,33 @@ function ActiveMeetingRoom({
       // Ignore storage access errors.
     }
   }, []);
+
+  const refreshCameras = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      setCameras(list.filter((d) => d.kind === "videoinput"));
+    } catch {
+      // Device enumeration can fail in restricted contexts.
+    }
+  }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(pointer: coarse)");
+    const update = () => setIsTouchDevice(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (!connected) return;
+    void refreshCameras();
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    md.addEventListener("devicechange", refreshCameras);
+    return () => md.removeEventListener("devicechange", refreshCameras);
+  }, [connected, camOn, refreshCameras]);
 
   const publishDataPayload = useCallback(async (payload: DataPayload) => {
     const lkRoom = roomRef.current;
@@ -817,6 +849,7 @@ function ActiveMeetingRoom({
       })
       .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
         if (cancelled) return;
+        setPinnedId((prev) => (prev === p.identity ? null : prev));
         setWbPresence((prev) =>
           prev[p.identity]
             ? {
@@ -1127,6 +1160,8 @@ function ActiveMeetingRoom({
         if (!cancelled && lkRoom.state === "connected" && session.videoEnabled) {
           try {
             await lkRoom.localParticipant.setCameraEnabled(true);
+            const active = lkRoom.getActiveDevice("videoinput");
+            if (active) setActiveCamId(active);
           } catch {
             if (!cancelled) {
               setCamOn(false);
@@ -1262,11 +1297,78 @@ function ActiveMeetingRoom({
     try {
       await roomRef.current.localParticipant.setCameraEnabled(next);
       setCamOn(next);
+      if (next) {
+        const active = roomRef.current.getActiveDevice("videoinput");
+        if (active) setActiveCamId(active);
+        void refreshCameras();
+      }
       studioSound.play(next ? "cam-on" : "cam-off");
     } catch {
       notify("Could not access camera.");
     }
-  }, [canPublish, camOn, notify]);
+  }, [canPublish, camOn, notify, refreshCameras]);
+
+  const switchCamera = useCallback(
+    async (deviceId?: string) => {
+      const lkRoom = roomRef.current;
+      if (!canPublish || !lkRoom || switchingCam) return;
+      setSwitchingCam(true);
+      try {
+        let devices = cameras;
+        if (devices.length < 2 && navigator.mediaDevices?.enumerateDevices) {
+          const list = await navigator.mediaDevices.enumerateDevices();
+          devices = list.filter((d) => d.kind === "videoinput");
+          setCameras(devices);
+        }
+        if (devices.length === 0) {
+          notify("No camera found on this device.");
+          return;
+        }
+        const currentId =
+          lkRoom.getActiveDevice("videoinput") || activeCamId || devPrefs.videoDeviceId;
+        let target: MediaDeviceInfo | undefined;
+        if (deviceId) {
+          target = devices.find((d) => d.deviceId === deviceId);
+        } else if (devices.length > 1) {
+          const currentIdx = devices.findIndex((d) => d.deviceId === currentId);
+          const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % devices.length : 1;
+          target = devices[nextIdx];
+        }
+        if (!target) {
+          if (!deviceId) notify("No alternate camera detected on this device.");
+          return;
+        }
+        const ok = await lkRoom.switchActiveDevice("videoinput", target.deviceId, true);
+        if (!ok) throw new Error("Camera switch failed");
+        setActiveCamId(target.deviceId);
+        const nextPrefs = { ...devPrefs, videoDeviceId: target.deviceId };
+        setDevPrefs(nextPrefs);
+        saveDevicePreferences(nextPrefs);
+        void refreshCameras();
+        notify(
+          camOn
+            ? `Switched camera to ${target.label || "alternate camera"}.`
+            : `Camera set to ${target.label || "alternate camera"} for next time.`
+        );
+      } catch {
+        notify("Could not switch camera. Check camera permissions and try again.");
+      } finally {
+        setSwitchingCam(false);
+      }
+    },
+    [
+      canPublish,
+      switchingCam,
+      cameras,
+      activeCamId,
+      devPrefs,
+      camOn,
+      notify,
+      refreshCameras,
+    ]
+  );
+
+  const showCameraSwitch = canPublish && (cameras.length > 1 || isTouchDevice);
 
   const toggleScreen = useCallback(async () => {
     if (!canPublish || !roomRef.current) return;
@@ -1536,6 +1638,36 @@ function ActiveMeetingRoom({
       ? "grid-cols-2 lg:grid-cols-3"
       : "grid-cols-2 md:grid-cols-3 xl:grid-cols-4";
 
+  const pinnedParticipant = pinnedId
+    ? participants.find((p) => p.identity === pinnedId) ?? null
+    : null;
+
+  const togglePin = (identity: string) =>
+    setPinnedId((prev) => (prev === identity ? null : identity));
+
+  const renderTile = (p: Participant) => {
+    const isLocal = p instanceof LocalParticipant;
+    return (
+      <ParticipantVideoTile
+        key={p.identity}
+        participant={p}
+        isLocal={isLocal}
+        isSpeaking={activeSpeakers.has(p.identity)}
+        handRaised={raisedHands.has(p.identity)}
+        displayNameOverride={isLocal ? localName : nameOverrides[p.identity]}
+        avatarColor={isLocal ? myAvatarColor : avatarColors[p.identity]}
+        avatarUrl={avatarUrls[p.identity]}
+        isCoHost={coHostIds.has(p.identity)}
+        mirrorVideo={devPrefs.mirrorVideo}
+        videoFilter={isLocal ? videoFilter : "none"}
+        virtualBg={isLocal ? devPrefs.virtualBg : bgOverrides[p.identity] || "none"}
+        overlay={isLocal ? videoOverlay : overlayOverrides[p.identity] || "none"}
+        pinned={pinnedId === p.identity}
+        onTogglePin={() => togglePin(p.identity)}
+      />
+    );
+  };
+
   const localIdentity = roomRef.current?.localParticipant.identity ?? "local";
   const inBreakout = session.room !== session.parentRoom;
 
@@ -1678,7 +1810,7 @@ function ActiveMeetingRoom({
   return (
     <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-studio-deep text-studio-text">
       {/* Top Studio Header */}
-      <header className="z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-studio-bg/90 px-3 backdrop-blur-xl sm:px-5">
+      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-studio-bg/90 px-3 backdrop-blur-xl sm:px-5">
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandMark showWordmark={false} size="sm" />
           <div className="min-w-0">
@@ -1831,7 +1963,13 @@ function ActiveMeetingRoom({
 
           <button
             type="button"
-            onClick={() => setDrawer((prev) => (prev === "people" ? null : "people"))}
+            onClick={() => {
+              setShowReactionPicker(false);
+              setShowSoundboardPop(false);
+              setRecordMenuOpen(false);
+              setSecurityMenuOpen(false);
+              setDrawer((prev) => (prev === "people" ? null : "people"));
+            }}
             aria-label="Toggle participants panel"
             className={cn(
               "inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 font-mono text-[12px] cursor-pointer",
@@ -1982,36 +2120,25 @@ function ActiveMeetingRoom({
                 onPresenceChange={(active) => publishWbPresence(active, localWbColor)}
               />
               <div className="hidden lg:flex flex-col gap-2.5 overflow-y-auto studio-scroll">
-                {pagedParticipants.slice(0, 4).map((p) => (
-                  <ParticipantVideoTile
-                    key={p.identity}
-                    participant={p}
-                    isLocal={p instanceof LocalParticipant}
-                    isSpeaking={activeSpeakers.has(p.identity)}
-                    handRaised={raisedHands.has(p.identity)}
-                    avatarUrl={avatarUrls[p.identity]}
-                    avatarColor={p instanceof LocalParticipant ? myAvatarColor : avatarColors[p.identity]}
-                    displayNameOverride={p instanceof LocalParticipant ? localName : nameOverrides[p.identity]}
-                    isCoHost={coHostIds.has(p.identity)}
-                  />
-                ))}
+                {pagedParticipants.slice(0, 4).map((p) => renderTile(p))}
               </div>
             </div>
           ) : screenSharePub ? (
-            <div className="grid h-full gap-3 lg:grid-cols-[1fr_260px]">
-              <ScreenShareStage publication={screenSharePub} />
-              <div className="flex gap-2.5 overflow-x-auto lg:flex-col lg:overflow-y-auto studio-scroll">
+            <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row">
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto studio-scroll lg:flex-row lg:overflow-hidden">
+                <div className="h-[240px] shrink-0 sm:h-[320px] lg:h-auto lg:min-h-0 lg:flex-1">
+                  <ScreenShareStage publication={screenSharePub} />
+                </div>
+                {pinnedParticipant && (
+                  <div className="mx-auto w-full max-w-[420px] shrink-0 lg:mx-0 lg:w-[240px] lg:max-w-none xl:w-[300px]">
+                    {renderTile(pinnedParticipant)}
+                  </div>
+                )}
+              </div>
+              <div className="flex shrink-0 gap-2.5 overflow-x-auto pb-1 studio-scroll lg:w-[220px] lg:flex-col lg:overflow-y-auto lg:pb-0">
                 {pagedParticipants.slice(0, 6).map((p) => (
                   <div key={p.identity} className="w-[210px] shrink-0 lg:w-full">
-                    <ParticipantVideoTile
-                      participant={p}
-                      isLocal={p instanceof LocalParticipant}
-                      isSpeaking={activeSpeakers.has(p.identity)}
-                      handRaised={raisedHands.has(p.identity)}
-                      avatarUrl={avatarUrls[p.identity]}
-                      avatarColor={p instanceof LocalParticipant ? myAvatarColor : avatarColors[p.identity]}
-                      displayNameOverride={p instanceof LocalParticipant ? localName : nameOverrides[p.identity]}
-                    />
+                    {renderTile(p)}
                   </div>
                 ))}
               </div>
@@ -2019,30 +2146,7 @@ function ActiveMeetingRoom({
           ) : (
             <div className="flex h-full flex-col justify-center gap-3 overflow-y-auto studio-scroll">
               <div className={cn("grid w-full gap-3", gridCols)}>
-                {pagedParticipants.map((p) => {
-                  const isLocal = p instanceof LocalParticipant;
-                  return (
-                    <ParticipantVideoTile
-                      key={p.identity}
-                      participant={p}
-                      isLocal={isLocal}
-                      isSpeaking={activeSpeakers.has(p.identity)}
-                      handRaised={raisedHands.has(p.identity)}
-                      displayNameOverride={isLocal ? localName : nameOverrides[p.identity]}
-                      avatarColor={isLocal ? myAvatarColor : avatarColors[p.identity]}
-                      avatarUrl={avatarUrls[p.identity]}
-                      isCoHost={coHostIds.has(p.identity)}
-                      mirrorVideo={devPrefs.mirrorVideo}
-                      videoFilter={isLocal ? videoFilter : "none"}
-                      virtualBg={isLocal ? devPrefs.virtualBg : bgOverrides[p.identity] || "none"}
-                      overlay={isLocal ? videoOverlay : overlayOverrides[p.identity] || "none"}
-                      pinned={pinnedId === p.identity}
-                      onTogglePin={() =>
-                        setPinnedId((prev) => (prev === p.identity ? null : p.identity))
-                      }
-                    />
-                  );
-                })}
+                {pagedParticipants.map((p) => renderTile(p))}
               </div>
 
               {totalPages > 1 && (
@@ -2382,7 +2486,7 @@ function ActiveMeetingRoom({
       </div>
 
       {/* Redesigned Floating Acoustic Glass Control Dock */}
-      <footer className="relative z-20 flex shrink-0 items-center justify-center px-2 pt-1.5 pb-safe sm:px-4 sm:pb-4">
+      <footer className="relative z-30 flex shrink-0 items-center justify-center px-2 pt-1.5 pb-safe sm:px-4 sm:pb-4">
         <div className="relative flex max-w-full items-center gap-1.5 overflow-x-auto studio-scroll rounded-2xl glass-panel-strong px-2.5 py-2 sm:gap-2 sm:overflow-visible sm:px-3.5 sm:py-2.5 shadow-[0_20px_50px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.14)]">
           {/* Media Controls Group */}
           {canPublish && (
@@ -2416,6 +2520,22 @@ function ActiveMeetingRoom({
               >
                 {camOn ? <Video className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <VideoOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
               </button>
+
+              {showCameraSwitch && (
+                <button
+                  type="button"
+                  onClick={() => void switchCamera()}
+                  disabled={switchingCam}
+                  aria-label="Switch camera"
+                  title="Switch front / rear or alternate camera"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-[10px] text-studio-secondary transition-colors hover:bg-studio-raised hover:text-studio-text disabled:opacity-60 cursor-pointer"
+                >
+                  <SwitchCamera
+                    className={cn("h-[18px] w-[18px]", switchingCam && "animate-pulse")}
+                    strokeWidth={1.8}
+                  />
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2456,6 +2576,7 @@ function ActiveMeetingRoom({
                 type="button"
                 onClick={() => {
                   setShowSoundboardPop(false);
+                  setRecordMenuOpen(false);
                   setShowReactionPicker((v) => !v);
                 }}
                 aria-label="Reactions"
@@ -2469,20 +2590,6 @@ function ActiveMeetingRoom({
               >
                 <Smile className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </button>
-              {showReactionPicker && (
-                <div className="fixed bottom-24 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-2xl glass-panel-strong p-1.5 sm:absolute sm:bottom-14">
-                  {REACTION_SYMBOLS.map((sym) => (
-                    <button
-                      key={sym}
-                      type="button"
-                      onClick={() => void sendReaction(sym)}
-                      className="flex h-9 w-9 items-center justify-center rounded-[9px] text-[18px] hover:bg-studio-raised cursor-pointer"
-                    >
-                      {sym}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
 
             <div className="relative">
@@ -2490,6 +2597,7 @@ function ActiveMeetingRoom({
                 type="button"
                 onClick={() => {
                   setShowReactionPicker(false);
+                  setRecordMenuOpen(false);
                   setShowSoundboardPop((v) => !v);
                 }}
                 aria-label="Soundboard"
@@ -2503,46 +2611,16 @@ function ActiveMeetingRoom({
               >
                 <Volume2 className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </button>
-              {showSoundboardPop && (
-                <div className="fixed bottom-24 left-1/2 z-40 w-[236px] -translate-x-1/2 rounded-2xl glass-panel-strong p-2 sm:absolute sm:bottom-14">
-                  <p className="px-2 pb-1.5 font-mono text-[10px] uppercase tracking-wider text-studio-muted">
-                    Soundboard
-                  </p>
-                  <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
-                    {(
-                      [
-                        { sound: "applause", label: "Applause" },
-                        { sound: "ding", label: "Bell Ding" },
-                        { sound: "fanfare", label: "Celebrate" },
-                        { sound: "notification", label: "Chime" },
-                        { sound: "poll", label: "Poll Cue" },
-                        { sound: "alert", label: "Attention" },
-                      ] as const
-                    ).map((fx) => (
-                      <button
-                        key={fx.sound}
-                        type="button"
-                        onClick={async () => {
-                          studioSound.play(fx.sound);
-                          await publishDataPayload({
-                            type: "sound_fx",
-                            sound: fx.sound,
-                            sender: localName,
-                          });
-                        }}
-                        className="glass-control h-8 rounded-[8px] px-2 font-medium cursor-pointer"
-                      >
-                        {fx.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
             <button
               type="button"
-              onClick={() => setWhiteboardOpen((v) => !v)}
+              onClick={() => {
+                setShowReactionPicker(false);
+                setShowSoundboardPop(false);
+                setRecordMenuOpen(false);
+                setWhiteboardOpen((v) => !v);
+              }}
               aria-label="Whiteboard"
               title="Collaborative Whiteboard"
               className={cn(
@@ -2557,7 +2635,12 @@ function ActiveMeetingRoom({
 
             <button
               type="button"
-              onClick={() => setDrawer((d) => (d === "transcript" ? null : "transcript"))}
+              onClick={() => {
+                setShowReactionPicker(false);
+                setShowSoundboardPop(false);
+                setRecordMenuOpen(false);
+                setDrawer((d) => (d === "transcript" ? null : "transcript"));
+              }}
               aria-label="Captions and Transcript"
               title="Live Captions & Transcript"
               className={cn(
@@ -2572,7 +2655,12 @@ function ActiveMeetingRoom({
 
             <button
               type="button"
-              onClick={() => setDrawer((d) => (d === "polls" ? null : "polls"))}
+              onClick={() => {
+                setShowReactionPicker(false);
+                setShowSoundboardPop(false);
+                setRecordMenuOpen(false);
+                setDrawer((d) => (d === "polls" ? null : "polls"));
+              }}
               aria-label="Polls Q&A and Breakouts"
               title="Polls, Q&A & Breakout Rooms"
               className={cn(
@@ -2588,7 +2676,11 @@ function ActiveMeetingRoom({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setRecordMenuOpen((v) => !v)}
+                onClick={() => {
+                  setShowReactionPicker(false);
+                  setShowSoundboardPop(false);
+                  setRecordMenuOpen((v) => !v);
+                }}
                 aria-label="Recording options"
                 title="Record locally or to Backblaze B2"
                 className={cn(
@@ -2602,26 +2694,6 @@ function ActiveMeetingRoom({
                   className={cn("h-4 w-4", (cloudRecording || localRecording) && "fill-current animate-pulse")}
                 />
               </button>
-              {recordMenuOpen && (
-                <div className="absolute bottom-14 left-1/2 z-40 w-[210px] -translate-x-1/2 rounded-xl glass-panel-strong p-1.5 space-y-1 text-[12.5px]">
-                  <button
-                    type="button"
-                    onClick={() => void toggleLocalRecording()}
-                    className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 hover:bg-studio-raised cursor-pointer"
-                  >
-                    <span>{localRecording ? "Stop local save" : "Record to device"}</span>
-                    <Download className="h-3.5 w-3.5 text-signal" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void toggleCloudRecording()}
-                    className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 hover:bg-studio-raised cursor-pointer"
-                  >
-                    <span>{cloudRecording ? "Stop B2 cloud" : "Record to B2 cloud"}</span>
-                    <Circle className="h-3.5 w-3.5 text-danger" />
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 
@@ -2630,6 +2702,9 @@ function ActiveMeetingRoom({
             <button
               type="button"
               onClick={() => {
+                setShowReactionPicker(false);
+                setShowSoundboardPop(false);
+                setRecordMenuOpen(false);
                 setDrawer((prev) => {
                   const next = prev === "chat" ? null : "chat";
                   if (next === "chat") setUnreadChat(0);
@@ -2654,6 +2729,7 @@ function ActiveMeetingRoom({
             <button
               type="button"
               onClick={requestLeave}
+              aria-label="Leave meeting"
               className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-danger px-3.5 text-[13px] font-medium text-white shadow-[0_6px_20px_rgba(229,72,77,0.35)] hover:bg-[#d53c41] active:scale-[0.98] transition-all cursor-pointer sm:px-5"
             >
               <PhoneOff className="h-4 w-4" strokeWidth={1.9} />
@@ -2662,6 +2738,95 @@ function ActiveMeetingRoom({
           </div>
         </div>
       </footer>
+
+      {/* Top-level dock popovers so they are never clipped by the scrollable dock on phones */}
+      {(showReactionPicker || showSoundboardPop || recordMenuOpen) && (
+        <>
+          <button
+            type="button"
+            aria-label="Close open menu"
+            onClick={() => {
+              setShowReactionPicker(false);
+              setShowSoundboardPop(false);
+              setRecordMenuOpen(false);
+            }}
+            className="fixed inset-0 z-20 cursor-default bg-transparent"
+          />
+          <div className="pointer-events-none fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:bottom-24">
+            {showReactionPicker && (
+              <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl glass-panel-strong p-1.5 studio-scroll">
+                {REACTION_SYMBOLS.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => void sendReaction(sym)}
+                    aria-label={`Send reaction ${sym}`}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[9px] text-[18px] hover:bg-studio-raised active:scale-95 cursor-pointer"
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
+            )}
+            {showSoundboardPop && (
+              <div className="pointer-events-auto w-[236px] max-w-full rounded-2xl glass-panel-strong p-2">
+                <p className="px-2 pb-1.5 font-mono text-[10px] uppercase tracking-wider text-studio-muted">
+                  Soundboard
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
+                  {(
+                    [
+                      { sound: "applause", label: "Applause" },
+                      { sound: "ding", label: "Bell Ding" },
+                      { sound: "fanfare", label: "Celebrate" },
+                      { sound: "notification", label: "Chime" },
+                      { sound: "poll", label: "Poll Cue" },
+                      { sound: "alert", label: "Attention" },
+                    ] as const
+                  ).map((fx) => (
+                    <button
+                      key={fx.sound}
+                      type="button"
+                      onClick={async () => {
+                        setShowSoundboardPop(false);
+                        studioSound.play(fx.sound);
+                        await publishDataPayload({
+                          type: "sound_fx",
+                          sound: fx.sound,
+                          sender: localName,
+                        });
+                      }}
+                      className="glass-control h-9 rounded-[8px] px-2 font-medium cursor-pointer"
+                    >
+                      {fx.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {recordMenuOpen && (
+              <div className="pointer-events-auto w-[230px] max-w-full space-y-1 rounded-xl glass-panel-strong p-1.5 text-[12.5px]">
+                <button
+                  type="button"
+                  onClick={() => void toggleLocalRecording()}
+                  className="flex w-full items-center justify-between rounded-[8px] px-3 py-2.5 hover:bg-studio-raised cursor-pointer"
+                >
+                  <span>{localRecording ? "Stop local save" : "Record to device"}</span>
+                  <Download className="h-3.5 w-3.5 text-signal" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleCloudRecording()}
+                  className="flex w-full items-center justify-between rounded-[8px] px-3 py-2.5 hover:bg-studio-raised cursor-pointer"
+                >
+                  <span>{cloudRecording ? "Stop B2 cloud" : "Record to B2 cloud"}</span>
+                  <Circle className="h-3.5 w-3.5 text-danger" />
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Host Leave Guard: transfer host or end meeting before leaving */}
       {leaveOpen && (
@@ -2894,6 +3059,43 @@ function ActiveMeetingRoom({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="block text-[12.5px] font-medium text-studio-secondary">
+                  Camera device
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void refreshCameras()}
+                  className="text-[11px] font-medium text-signal hover:underline cursor-pointer"
+                >
+                  Refresh list
+                </button>
+              </div>
+              {cameras.length > 0 ? (
+                <select
+                  value={
+                    cameras.some((c) => c.deviceId === (activeCamId || devPrefs.videoDeviceId))
+                      ? activeCamId || devPrefs.videoDeviceId
+                      : cameras[0]?.deviceId ?? ""
+                  }
+                  onChange={(e) => void switchCamera(e.target.value)}
+                  aria-label="Select camera device"
+                  className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 text-[13px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+                >
+                  {cameras.map((cam, idx) => (
+                    <option key={cam.deviceId || idx} value={cam.deviceId}>
+                      {cam.label || `Camera ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="mt-1.5 text-[12px] text-studio-muted">
+                  Camera devices appear here after camera permission is granted.
+                </p>
+              )}
             </div>
 
             <div>

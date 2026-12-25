@@ -7,7 +7,13 @@ import {
 } from "@/lib/auth/crypto";
 import { createSessionCookie } from "@/lib/auth/session";
 import { guardApiRequest } from "@/lib/security/guard";
-import { getClientIp, recordStrike } from "@/lib/security/defense";
+import {
+  clearAuthFailures,
+  getClientIp,
+  isAuthThrottled,
+  noteAuthFailure,
+  recordStrike,
+} from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
@@ -33,8 +39,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const throttleKey = `login:${email}`;
+    if (isAuthThrottled(throttleKey, 8)) {
+      return NextResponse.json(
+        { error: "Too many sign-in attempts. Please wait a few minutes and try again." },
+        { status: 429 }
+      );
+    }
+
     const user = await db.findUserByEmail(email);
     if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+      noteAuthFailure(throttleKey);
       await recordStrike(
         getClientIp(request.headers),
         "brute_force",
@@ -47,6 +62,7 @@ export async function POST(request: NextRequest) {
         { status: 401 }
       );
     }
+    clearAuthFailures(throttleKey);
 
     if (!user.emailVerifiedAt) {
       return NextResponse.json(

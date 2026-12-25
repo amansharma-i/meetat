@@ -30,7 +30,7 @@ export async function GET(
     authUrl.searchParams.set("state", state);
 
     const res = NextResponse.redirect(authUrl);
-    res.cookies.set("meetat_oauth_state", state, {
+    res.cookies.set("meetat_oauth_state_google", state, {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
@@ -57,7 +57,7 @@ export async function GET(
     authUrl.searchParams.set("state", state);
 
     const res = NextResponse.redirect(authUrl);
-    res.cookies.set("meetat_oauth_state", state, {
+    res.cookies.set("meetat_oauth_state_github", state, {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",

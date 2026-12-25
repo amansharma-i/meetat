@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, getPublicUser } from "@/lib/store";
-import { hashToken } from "@/lib/auth/crypto";
+import { generateSessionToken, hashToken } from "@/lib/auth/crypto";
 import { createSessionCookie } from "@/lib/auth/session";
 import {
   base64UrlToBuffer,
-  getRpIdFromRequest,
+  getWebAuthnConfig,
   isValidOrigin,
   parseClientData,
   verifyAuthenticatorDataFlags,
@@ -67,17 +67,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid assertion data." }, { status: 400 });
     }
 
-    const rpId = getRpIdFromRequest(request.headers.get("host"));
-    if (!isValidOrigin(clientData.origin, rpId)) {
+    const { rpId, origin } = getWebAuthnConfig(request.headers);
+    if (!isValidOrigin(clientData.origin, origin)) {
       return NextResponse.json({ error: "Invalid origin." }, { status: 403 });
     }
 
     const challengeHash = hashToken(clientData.challenge);
-    const challengeOk =
-      await db.consumeMatchingToken(user.email, "passkey_login", challengeHash) ||
-      await db.consumeMatchingToken("__discoverable__", "passkey_login", challengeHash);
-
-    if (!challengeOk) {
+    const challenge =
+      (await db.findValidToken(user.email, "passkey_login", challengeHash)) ||
+      (await db.findValidToken("__discoverable__", "passkey_login", challengeHash));
+    if (!challenge) {
       return NextResponse.json(
         { error: "Passkey sign-in challenge expired." },
         { status: 400 }
@@ -86,7 +85,8 @@ export async function POST(request: NextRequest) {
 
     const authCheck = verifyAuthenticatorDataFlags(
       base64UrlToBuffer(body.authenticatorData),
-      rpId
+      rpId,
+      { requireUserVerification: true }
     );
     if (!authCheck.ok) {
       return NextResponse.json(
@@ -125,7 +125,43 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await db.updatePasskeyCounter(passkey.id, authCheck.counter);
+    // Consume the challenge only after the assertion is fully verified.
+    const challengeConsumed = await db.consumeTokenById(challenge.id);
+    if (!challengeConsumed) {
+      return NextResponse.json(
+        { error: "Passkey sign-in challenge expired." },
+        { status: 400 }
+      );
+    }
+
+    const advanced = await db.updatePasskeyCounter(
+      passkey.id,
+      passkey.counter,
+      authCheck.counter
+    );
+    if (!advanced) {
+      return NextResponse.json(
+        { error: "Passkey replay detected." },
+        { status: 401 }
+      );
+    }
+
+    if (user.twoFactorEnabled && user.twoFactorSecret) {
+      const challengeToken = generateSessionToken();
+      await db.createToken({
+        email: user.email,
+        purpose: "two_factor_challenge",
+        codeHash: hashToken(challengeToken),
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      });
+      return NextResponse.json({
+        ok: true,
+        requires2fa: true,
+        email: user.email,
+        challengeToken,
+      });
+    }
+
     await createSessionCookie(user.id, request.headers.get("user-agent"));
 
     await db.logActivity({

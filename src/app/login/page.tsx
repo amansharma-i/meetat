@@ -12,9 +12,10 @@ function LoginFormInner() {
   const router = useRouter();
   const params = useSearchParams();
   const initialError = params.get("error");
+  const initialStep = params.get("step") === "2fa" ? "2fa" : "credentials";
 
-  const [step, setStep] = useState<"credentials" | "otp" | "2fa">("credentials");
-  const [email, setEmail] = useState("");
+  const [step, setStep] = useState<"credentials" | "otp" | "2fa">(initialStep);
+  const [email, setEmail] = useState(params.get("email") || "");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [challengeToken, setChallengeToken] = useState("");
@@ -67,7 +68,14 @@ function LoginFormInner() {
     setError(null);
     setNotice(null);
     try {
-      await loginWithPasskey(email || undefined);
+      const result = await loginWithPasskey(email || undefined);
+      if ("requires2fa" in result && result.requires2fa) {
+        setEmail(result.email || email);
+        setChallengeToken(result.challengeToken || "");
+        setCode("");
+        setStep("2fa");
+        return;
+      }
       studioSound.play("join");
       router.push("/dashboard");
       router.refresh();
@@ -121,6 +129,12 @@ function LoginFormInner() {
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "Invalid code.");
+        return;
+      }
+      if (data.requires2fa) {
+        setChallengeToken(data.challengeToken || "");
+        setCode("");
+        setStep("2fa");
         return;
       }
       studioSound.play("join");
