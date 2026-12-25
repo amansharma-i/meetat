@@ -15,7 +15,7 @@ Low-latency video meetings and conferencing built for 100+ participants using **
 - Keyboard shortcuts: `M` (Mute), `V` (Camera), `S` (Screen share), `H` (Raise hand), `C` (Chat)
 - Accounts with email OTP, OAuth (Google/GitHub), passkeys/WebAuthn, 2FA, and password reset
 - Meeting scheduling, waiting rooms, co-hosts, host controls, recordings, AI summaries, notifications, and activity logs
-- Built-in security hardening: rate limiting, payload inspection, IP bans, security event log, and hardened headers
+- Built-in security hardening: rate limiting, payload inspection, security event log, and hardened headers
 - Built-in SEO foundations: metadata, Open Graph, Twitter cards, JSON-LD `SoftwareApplication`, `robots.txt`, `sitemap.xml`, `manifest.webmanifest`, and `/llms.txt`
 
 ## Tech Stack

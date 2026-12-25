@@ -38,8 +38,9 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { UserAvatar } from "@/components/user-avatar";
 import { SecurityPanel } from "@/components/settings/security-client";
 import { DeviceCheckStudio } from "@/components/device-check-studio";
+import { CreateMeetingModal } from "@/components/meeting/create-meeting-modal";
 import { studioSound } from "@/lib/sounds";
-import { cn, generateRoomCode, sanitizeRoomCode } from "@/lib/utils";
+import { cn, sanitizeRoomCode } from "@/lib/utils";
 import { buildIcsInvite, downloadTextFile } from "@/lib/video-effects";
 import type {
   ActivityLogRecord,
@@ -122,6 +123,13 @@ export function DashboardClient({
   // Modals: Join Room & Advanced Schedule Room
   const [joinOpen, setJoinOpen] = useState(false);
   const [joinCode, setJoinCode] = useState("");
+  const [joinPasscode, setJoinPasscode] = useState("");
+  const [joinNeedsPasscode, setJoinNeedsPasscode] = useState(false);
+  const [joinChecking, setJoinChecking] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<"meeting" | "webinar">("meeting");
+  const [deleteTarget, setDeleteTarget] = useState<MeetingRecord | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [editingRoomCode, setEditingRoomCode] = useState<string | null>(null);
 
@@ -220,37 +228,62 @@ export function DashboardClient({
     setScheduleOpen(true);
   };
 
-  const handleInstantRoom = async (roomMode: "meeting" | "webinar") => {
+  const openCreateModal = (roomMode: "meeting" | "webinar") => {
     studioSound.play("click");
-    const code = generateRoomCode();
-    const res = await fetch("/api/meetings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: roomMode === "webinar" ? "Instant Webinar" : "Instant Meeting",
-        roomCode: code,
-        mode: roomMode,
-        waitingRoom: false,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setMeetings((prev) => [data.meeting, ...prev]);
-      router.push(
-        roomMode === "webinar"
-          ? `/room/${data.meeting.roomCode}?mode=webinar`
-          : `/room/${data.meeting.roomCode}`
-      );
-    } else {
-      router.push(roomMode === "webinar" ? `/room/${code}?mode=webinar` : `/room/${code}`);
-    }
+    setCreateMode(roomMode);
+    setCreateOpen(true);
   };
 
-  const handleJoinSubmit = (e: FormEvent) => {
+  const openJoinModal = () => {
+    setJoinCode("");
+    setJoinPasscode("");
+    setJoinNeedsPasscode(false);
+    setJoinChecking(false);
+    setJoinError(null);
+    setJoinOpen(true);
+  };
+
+  const handleJoinSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const clean = sanitizeRoomCode(joinCode);
-    if (!clean) return;
+    if (!clean) {
+      setJoinError("Enter a room code.");
+      return;
+    }
+    setJoinError(null);
+
+    if (!joinNeedsPasscode) {
+      setJoinChecking(true);
+      try {
+        const res = await fetch(`/api/meetings/${encodeURIComponent(clean)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.meeting?.hasPasscode) {
+            setJoinNeedsPasscode(true);
+            setJoinChecking(false);
+            return;
+          }
+        }
+      } catch {
+        // If lookup fails, the pre-join lobby will prompt if needed.
+      }
+      setJoinChecking(false);
+    } else if (!joinPasscode.trim()) {
+      setJoinError("Enter the meeting passcode.");
+      return;
+    }
+
     studioSound.play("click");
+    try {
+      if (joinPasscode.trim()) {
+        window.sessionStorage.setItem(
+          `meetat:room-passcode:${clean}`,
+          joinPasscode.trim()
+        );
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
     setJoinOpen(false);
     router.push(`/room/${clean}`);
   };
@@ -258,6 +291,10 @@ export function DashboardClient({
   const handleScheduleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    if (!editingRoomCode && !passcode.trim()) {
+      setFormError("Enter a meeting passcode.");
+      return;
+    }
     setSubmitting(true);
     setFormError(null);
 
@@ -322,7 +359,7 @@ export function DashboardClient({
             autoRecord,
             allowFileSharing,
             allowPolls,
-            passcode: passcode.trim() || null,
+            passcode: passcode.trim(),
           }),
         });
         const data = await res.json();
@@ -421,8 +458,12 @@ export function DashboardClient({
     if (res.ok) {
       studioSound.play("click");
       setMeetings((prev) => prev.filter((item) => item.id !== m.id));
+      setDeleteTarget(null);
       showToast("Meeting deleted.");
       void refreshAux();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || "Could not delete meeting.");
     }
   };
 
@@ -562,7 +603,7 @@ export function DashboardClient({
         <div className="p-4 hidden lg:flex flex-col gap-2">
           <button
             type="button"
-            onClick={() => void handleInstantRoom("meeting")}
+            onClick={() => openCreateModal("meeting")}
             className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-studio-text text-[13.5px] font-medium text-studio-deep hover:opacity-90 cursor-pointer"
           >
             <Plus className="h-4 w-4" strokeWidth={2.2} />
@@ -570,7 +611,7 @@ export function DashboardClient({
           </button>
           <button
             type="button"
-            onClick={() => setJoinOpen(true)}
+            onClick={openJoinModal}
             className="glass-control inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-medium text-studio-text cursor-pointer"
           >
             <Users className="h-4 w-4 text-signal" strokeWidth={1.7} />
@@ -675,7 +716,7 @@ export function DashboardClient({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleInstantRoom("meeting")}
+              onClick={() => openCreateModal("meeting")}
               className="inline-flex lg:hidden h-9 items-center gap-1.5 rounded-[9px] bg-studio-text px-3 text-[12.5px] font-medium text-studio-deep cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
@@ -683,7 +724,7 @@ export function DashboardClient({
             </button>
             <button
               type="button"
-              onClick={() => setJoinOpen(true)}
+              onClick={openJoinModal}
               className="glass-control inline-flex lg:hidden h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] font-medium text-studio-text cursor-pointer"
             >
               Join
@@ -755,7 +796,7 @@ export function DashboardClient({
                   <div className="flex flex-wrap gap-3">
                     <button
                       type="button"
-                      onClick={() => void handleInstantRoom("meeting")}
+                      onClick={() => openCreateModal("meeting")}
                       className="inline-flex h-12 items-center gap-2 rounded-[11px] bg-studio-text px-5 text-[14px] font-medium text-studio-deep hover:opacity-90 cursor-pointer"
                     >
                       <Video className="h-4 w-4" strokeWidth={1.9} />
@@ -763,7 +804,7 @@ export function DashboardClient({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setJoinOpen(true)}
+                      onClick={openJoinModal}
                       className="glass-control inline-flex h-12 items-center gap-2 rounded-[11px] px-5 text-[14px] font-medium text-studio-text cursor-pointer"
                     >
                       <Users className="h-4 w-4 text-signal" strokeWidth={1.7} />
@@ -894,7 +935,7 @@ export function DashboardClient({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleInstantRoom("webinar")}
+                        onClick={() => openCreateModal("webinar")}
                         className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] cursor-pointer"
                       >
                         <Radio className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
@@ -989,7 +1030,7 @@ export function DashboardClient({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setJoinOpen(true)}
+                    onClick={openJoinModal}
                     className="glass-control inline-flex h-10 items-center gap-2 rounded-[9px] px-4 text-[13px] font-medium cursor-pointer"
                   >
                     Join room
@@ -1129,14 +1170,17 @@ export function DashboardClient({
                             <Unlock className="h-3.5 w-3.5" />
                           )}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteMeeting(m)}
-                          aria-label="Delete meeting"
-                          className="glass-control inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-studio-muted hover:text-danger cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {m.hostId === user.id && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(m)}
+                            aria-label={`Delete meeting ${m.title}`}
+                            title="Delete meeting"
+                            className="glass-control inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-studio-muted hover:text-danger cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <Link
                           href={m.mode === "webinar" ? `/room/${m.roomCode}?mode=webinar` : `/room/${m.roomCode}`}
                           className="inline-flex h-9 items-center justify-center rounded-[8px] bg-studio-text px-4 text-[12.5px] font-medium text-studio-deep hover:opacity-90"
@@ -1607,19 +1651,65 @@ export function DashboardClient({
             <p className="text-[13.5px] text-studio-secondary">
               Enter a room code or slug to open the pre-join device check.
             </p>
-            <input
-              type="text"
-              required
-              value={joinCode}
-              onChange={(e) => setJoinCode(e.target.value)}
-              placeholder="e.g. slate-hall-420"
-              className="h-11 w-full rounded-[10px] bg-studio-deep/85 px-3.5 font-mono text-[14px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_var(--accent-signal)]"
-            />
+            <div>
+              <input
+                type="text"
+                required
+                value={joinCode}
+                onChange={(e) => {
+                  setJoinCode(e.target.value);
+                  setJoinNeedsPasscode(false);
+                  setJoinPasscode("");
+                  if (joinError) setJoinError(null);
+                }}
+                placeholder="e.g. slate-hall-420"
+                aria-label="Room code"
+                className="h-11 w-full rounded-[10px] bg-studio-deep/85 px-3.5 font-mono text-[14px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_var(--accent-signal)]"
+              />
+            </div>
+            {joinNeedsPasscode && (
+              <div>
+                <label
+                  htmlFor="dashboard-join-passcode"
+                  className="flex items-center gap-1.5 text-[12.5px] font-medium text-studio-secondary"
+                >
+                  <Lock className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
+                  Meeting passcode
+                </label>
+                <input
+                  id="dashboard-join-passcode"
+                  type="password"
+                  required
+                  maxLength={24}
+                  value={joinPasscode}
+                  onChange={(e) => {
+                    setJoinPasscode(e.target.value);
+                    if (joinError) setJoinError(null);
+                  }}
+                  placeholder="Enter the passcode shared by the host"
+                  autoComplete="off"
+                  className="mt-1.5 h-11 w-full rounded-[10px] bg-studio-deep/85 px-3.5 font-mono text-[14px] text-studio-text placeholder:font-sans placeholder:text-studio-muted shadow-[inset_0_0_0_1px_var(--line-subtle)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_var(--accent-signal)]"
+                />
+                <p className="mt-1.5 text-[12px] text-studio-muted">
+                  This room is passcode protected. Enter the passcode to continue.
+                </p>
+              </div>
+            )}
+            {joinError && (
+              <p role="alert" className="text-[12.5px] text-danger">
+                {joinError}
+              </p>
+            )}
             <button
               type="submit"
-              className="h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep cursor-pointer"
+              disabled={joinChecking}
+              className="h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep disabled:opacity-60 cursor-pointer"
             >
-              Continue to lobby
+              {joinChecking
+                ? "Checking room..."
+                : joinNeedsPasscode
+                ? "Continue with passcode"
+                : "Continue to lobby"}
             </button>
           </form>
         </div>
@@ -1782,14 +1872,15 @@ export function DashboardClient({
 
               <div>
                 <label className="block text-[13px] font-medium text-studio-secondary">
-                  Passcode (optional)
+                  Passcode {editingRoomCode ? "(optional)" : "(required)"}
                 </label>
                 <input
                   type="text"
+                  required={!editingRoomCode}
                   maxLength={24}
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}
-                  placeholder={editingRoomCode ? "Leave blank to keep current" : "Leave empty for open room"}
+                  placeholder={editingRoomCode ? "Leave blank to keep current" : "Set a passcode for guests"}
                   className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 font-mono text-[13px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
                 />
               </div>
@@ -1871,6 +1962,63 @@ export function DashboardClient({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      <CreateMeetingModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        initialMode={createMode}
+        onCreated={(meeting) => {
+          setMeetings((prev) => [
+            meeting,
+            ...prev.filter((item) => item.id !== meeting.id),
+          ]);
+          router.push(
+            meeting.mode === "webinar"
+              ? `/room/${meeting.roomCode}?mode=webinar`
+              : `/room/${meeting.roomCode}`
+          );
+        }}
+      />
+
+      {/* DELETE MEETING CONFIRMATION */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-meeting-title"
+            className="w-full max-w-[420px] rounded-[18px] glass-panel-strong p-6 space-y-4"
+          >
+            <div>
+              <p className="font-mono text-[11px] text-danger">Delete meeting</p>
+              <h2 id="delete-meeting-title" className="mt-1 text-[18px] font-medium">
+                Delete “{deleteTarget.title}”?
+              </h2>
+              <p className="mt-2 text-[13.5px] leading-[1.6] text-studio-secondary">
+                This permanently removes room{" "}
+                <span className="font-mono text-studio-text">{deleteTarget.roomCode}</span>{" "}
+                from your workspace. Anyone with the link will no longer find this room.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="glass-control h-10 rounded-[9px] px-4 text-[13.5px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteMeeting(deleteTarget)}
+                className="inline-flex h-10 items-center justify-center rounded-[9px] bg-danger px-4 text-[13.5px] font-medium text-white hover:bg-[#d53c41] cursor-pointer"
+              >
+                Delete meeting
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

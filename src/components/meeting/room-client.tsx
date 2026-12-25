@@ -50,6 +50,8 @@ import { UserAvatar } from "@/components/user-avatar";
 import { PreJoinLobby, type PreJoinPayload } from "@/components/meeting/prejoin-lobby";
 import {
   WhiteboardOverlay,
+  WHITEBOARD_COLORS,
+  type BoardContributor,
   type BoardStroke,
 } from "@/components/meeting/whiteboard-overlay";
 import { RoomToolsDrawer } from "@/components/meeting/room-tools-drawer";
@@ -115,6 +117,14 @@ type FloatingReaction = {
 const PAGE_SIZE = 16;
 const REACTION_SYMBOLS = ["👏", "👍", "🔥", "❤️", "🎉", "😂"];
 const AVATAR_SWATCHES = ["#171d29", "#134e4a", "#1e3a5f", "#4c1d3d", "#3f3f46"];
+
+function whiteboardColorFor(identity: string): string {
+  let hash = 0;
+  for (let i = 0; i < identity.length; i += 1) {
+    hash = (hash * 31 + identity.charCodeAt(i)) >>> 0;
+  }
+  return WHITEBOARD_COLORS[hash % WHITEBOARD_COLORS.length];
+}
 
 function getVideoPreset(res: VideoResolutionId) {
   if (res === "360p") return VideoPresets.h360;
@@ -214,7 +224,7 @@ function ParticipantVideoTile({
   return (
     <div
       className={cn(
-        "group relative aspect-[16/10] w-full overflow-hidden rounded-[14px] glass-tile transition-shadow duration-200",
+        "group relative aspect-[4/3] w-full overflow-hidden rounded-[14px] glass-tile transition-shadow duration-200",
         isSpeaking &&
           "shadow-[0_0_0_2px_rgba(45,212,191,0.85),inset_0_1px_0_rgba(255,255,255,0.14)]",
         pinned &&
@@ -228,7 +238,7 @@ function ParticipantVideoTile({
         playsInline
         muted={isLocal}
         className={cn(
-          "h-full w-full object-cover transition-[filter] duration-200",
+          "h-full w-full object-cover object-[center_35%] transition-[filter] duration-200",
           isLocal && mirrorVideo !== false && "-scale-x-100",
           videoFilter === "soft" && "brightness-[1.06] contrast-[0.96] saturate-[1.08]",
           videoFilter === "mono" && "grayscale contrast-[1.08]",
@@ -398,15 +408,24 @@ export function MeetAtRoomClient({
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
-  // Clean ?role=host from the browser address bar so copying the URL never leaks host params
+  // Keep public URLs clean — never expose ?role=host or ?passcode in the address bar.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
+    let dirty = false;
+    if (url.searchParams.has("passcode") || url.searchParams.has("pwd")) {
+      url.searchParams.delete("passcode");
+      url.searchParams.delete("pwd");
+      dirty = true;
+    }
     if (url.searchParams.has("role") && isScheduledMeeting) {
       url.searchParams.delete("role");
       if (url.searchParams.get("mode") === "meeting") {
         url.searchParams.delete("mode");
       }
+      dirty = true;
+    }
+    if (dirty) {
       window.history.replaceState({}, "", url.pathname + url.search);
     }
   }, [isScheduledMeeting]);
@@ -641,6 +660,13 @@ function ActiveMeetingRoom({
   const [strokes, setStrokes] = useState<BoardStroke[]>([]);
   const strokesRef = useRef<BoardStroke[]>([]);
   strokesRef.current = strokes;
+  const [myWbColor, setMyWbColor] = useState<string | null>(null);
+  const [wbPresence, setWbPresence] = useState<
+    Record<
+      string,
+      { name: string; color: string; active: boolean; timestamp: number }
+    >
+  >({});
 
   const [waitingQueue, setWaitingQueue] = useState<
     Array<{ id: string; name: string; requestedAt: string }>
@@ -681,6 +707,9 @@ function ActiveMeetingRoom({
   const [videoFilter, setVideoFilter] = useState<"none" | "soft" | "mono">("none");
   const [videoOverlay, setVideoOverlay] = useState<VideoOverlayId>("none");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaveStep, setLeaveStep] = useState<"menu" | "transfer" | "end">("menu");
+  const [transferTargetId, setTransferTargetId] = useState("");
   const [pinnedId, setPinnedId] = useState<string | null>(null);
 
   const [page, setPage] = useState(0);
@@ -788,6 +817,14 @@ function ActiveMeetingRoom({
       })
       .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
         if (cancelled) return;
+        setWbPresence((prev) =>
+          prev[p.identity]
+            ? {
+                ...prev,
+                [p.identity]: { ...prev[p.identity], active: false },
+              }
+            : prev
+        );
         setRaisedHands((prev) => {
           if (!prev.has(p.identity)) return prev;
           const next = new Set(prev);
@@ -869,6 +906,34 @@ function ActiveMeetingRoom({
               break;
             case "wb_clear":
               setStrokes([]);
+              break;
+            case "wb_presence":
+              setWbPresence((prev) => ({
+                ...prev,
+                [decoded.identity]: {
+                  name: decoded.name,
+                  color: decoded.color,
+                  active: decoded.active,
+                  timestamp: decoded.timestamp,
+                },
+              }));
+              break;
+            case "host_transfer":
+              setCoHostIds((prev) => {
+                if (!prev.has(decoded.toId)) return prev;
+                const next = new Set(prev);
+                next.delete(decoded.toId);
+                return next;
+              });
+              if (decoded.toId === myId) {
+                setMyRole("host");
+                studioSound.play("cohost");
+                notify(
+                  `${decoded.fromName} transferred host controls to you. You are now the host.`
+                );
+              } else if (decoded.fromId === myId) {
+                setMyRole("participant");
+              }
               break;
             case "caption":
               setTranscript((prev) => [
@@ -1113,6 +1178,19 @@ function ActiveMeetingRoom({
     const timer = window.setInterval(poll, 4000);
     return () => window.clearInterval(timer);
   }, [isModerator, session.parentRoom, connected]);
+
+  const prevWaitingCountRef = useRef(0);
+  useEffect(() => {
+    const prev = prevWaitingCountRef.current;
+    const next = waitingQueue.length;
+    prevWaitingCountRef.current = next;
+    if (next > prev) {
+      studioSound.play("notification");
+      notify(
+        `${next} guest${next === 1 ? "" : "s"} waiting in the lobby. Open People to admit or deny.`
+      );
+    }
+  }, [waitingQueue.length, notify]);
 
   // Live captions / transcript via Web Speech API
   useEffect(() => {
@@ -1359,13 +1437,16 @@ function ActiveMeetingRoom({
   };
 
   // Host & Co-Host API helpers
-  const callHostApi = async (body: Record<string, unknown>) => {
-    return fetch(`/api/meetings/${session.parentRoom}/host`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  };
+  const callHostApi = useCallback(
+    async (body: Record<string, unknown>) => {
+      return fetch(`/api/meetings/${session.parentRoom}/host`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    },
+    [session.parentRoom]
+  );
 
   const participants = useMemo(() => {
     const lkRoom = roomRef.current;
@@ -1457,6 +1538,142 @@ function ActiveMeetingRoom({
 
   const localIdentity = roomRef.current?.localParticipant.identity ?? "local";
   const inBreakout = session.room !== session.parentRoom;
+
+  const localWbColor = myWbColor || whiteboardColorFor(localIdentity);
+  const localAuthor = useMemo(
+    () => ({ id: localIdentity, name: localName, color: localWbColor }),
+    [localIdentity, localName, localWbColor]
+  );
+  const wbContributors = useMemo<BoardContributor[]>(() => {
+    const map = new Map<string, BoardContributor>();
+    for (const s of strokes) {
+      if (!s.authorId) continue;
+      if (s.tool === "eraser") continue;
+      const existing = map.get(s.authorId);
+      if (existing) {
+        existing.strokes += 1;
+        existing.lastAt = Math.max(existing.lastAt, s.createdAt || 0);
+        if (s.authorName) existing.name = s.authorName;
+      } else {
+        map.set(s.authorId, {
+          id: s.authorId,
+          name: s.authorName || "Guest",
+          color: s.authorColor || s.color,
+          strokes: 1,
+          active: false,
+          lastAt: s.createdAt || 0,
+        });
+      }
+    }
+    for (const [id, presence] of Object.entries(wbPresence)) {
+      const existing = map.get(id);
+      if (existing) {
+        existing.active = presence.active;
+        if (presence.name) existing.name = presence.name;
+        if (presence.color) existing.color = presence.color;
+      } else if (presence.active) {
+        map.set(id, {
+          id,
+          name: presence.name || "Guest",
+          color: presence.color,
+          strokes: 0,
+          active: true,
+          lastAt: presence.timestamp,
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => Number(b.active) - Number(a.active) || b.lastAt - a.lastAt
+    );
+  }, [strokes, wbPresence]);
+
+  const publishWbPresence = useCallback(
+    (active: boolean, color: string) => {
+      const id = roomRef.current?.localParticipant.identity;
+      if (!id) return;
+      const timestamp = Date.now();
+      setWbPresence((prev) => ({
+        ...prev,
+        [id]: { name: localName, color, active, timestamp },
+      }));
+      void publishDataPayload({
+        type: "wb_presence",
+        identity: id,
+        name: localName,
+        color,
+        active,
+        timestamp,
+      });
+    },
+    [localName, publishDataPayload]
+  );
+
+  const requestLeave = useCallback(() => {
+    if (myRole !== "host") {
+      onLeave();
+      return;
+    }
+    setLeaveStep("menu");
+    setTransferTargetId("");
+    setLeaveOpen(true);
+  }, [myRole, onLeave]);
+
+  const otherParticipants = useMemo(
+    () => participants.filter((p) => p.identity !== localIdentity),
+    [participants, localIdentity]
+  );
+  const transferTarget = otherParticipants.find(
+    (p) => p.identity === transferTargetId
+  );
+  const transferTargetName = transferTarget
+    ? nameOverrides[transferTarget.identity] ||
+      transferTarget.name ||
+      transferTarget.identity
+    : "";
+
+  const confirmTransferHost = useCallback(async () => {
+    if (!transferTarget) return;
+    const targetName = transferTargetName || transferTarget.identity;
+    let targetEmail: string | undefined;
+    try {
+      if (transferTarget.metadata) {
+        const meta = JSON.parse(transferTarget.metadata) as { email?: string };
+        if (meta.email) targetEmail = meta.email;
+      }
+    } catch {
+      // Ignore invalid metadata.
+    }
+    await callHostApi({
+      action: "transfer_host",
+      identity: transferTarget.identity,
+      name: targetName,
+      email: targetEmail,
+    }).catch(() => {});
+    await publishDataPayload({
+      type: "host_transfer",
+      fromId: localIdentity,
+      fromName: localName,
+      toId: transferTarget.identity,
+      toName: targetName,
+    });
+    setLeaveOpen(false);
+    onLeave();
+  }, [
+    transferTarget,
+    transferTargetName,
+    callHostApi,
+    publishDataPayload,
+    localIdentity,
+    localName,
+    onLeave,
+  ]);
+
+  const confirmEndMeeting = useCallback(async () => {
+    await publishDataPayload({ type: "end_meeting", from: localName });
+    await callHostApi({ action: "end_meeting" }).catch(() => {});
+    setLeaveOpen(false);
+    onLeave();
+  }, [publishDataPayload, callHostApi, localName, onLeave]);
 
   return (
     <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-studio-deep text-studio-text">
@@ -1560,11 +1777,10 @@ function ActiveMeetingRoom({
                       <div className="my-1 border-t border-hairline" />
                       <button
                         type="button"
-                        onClick={async () => {
+                        onClick={() => {
                           setSecurityMenuOpen(false);
-                          await publishDataPayload({ type: "end_meeting", from: localName });
-                          await callHostApi({ action: "end_meeting" });
-                          onLeave();
+                          setLeaveStep("end");
+                          setLeaveOpen(true);
                         }}
                         className="flex w-full items-center justify-center rounded-[8px] bg-danger-soft py-2 font-medium text-danger cursor-pointer"
                       >
@@ -1624,6 +1840,14 @@ function ActiveMeetingRoom({
           >
             <Users className="h-3.5 w-3.5" strokeWidth={1.6} />
             <span>{participants.length}</span>
+            {waitingQueue.length > 0 && (
+              <span
+                title={`${waitingQueue.length} guest${waitingQueue.length === 1 ? "" : "s"} waiting for admission`}
+                className="rounded-full bg-amber px-1.5 text-[10px] font-medium text-studio-deep"
+              >
+                {waitingQueue.length}
+              </span>
+            )}
           </button>
         </div>
       </header>
@@ -1728,15 +1952,34 @@ function ActiveMeetingRoom({
             <div className="grid h-full gap-3 lg:grid-cols-[1fr_240px]">
               <WhiteboardOverlay
                 strokes={strokes}
+                localAuthor={localAuthor}
+                contributors={wbContributors}
                 onStroke={(stroke) => {
                   setStrokes((prev) => [...prev.slice(-1500), stroke]);
                   void publishDataPayload({ type: "wb_stroke", stroke });
                 }}
                 onClear={() => {
                   setStrokes([]);
+                  setWbPresence((prev) => {
+                    const next: typeof prev = {};
+                    for (const [id, presence] of Object.entries(prev)) {
+                      next[id] = { ...presence, active: false };
+                    }
+                    return next;
+                  });
                   void publishDataPayload({ type: "wb_clear" });
                 }}
-                onClose={() => setWhiteboardOpen(false)}
+                onClose={() => {
+                  if (whiteboardOpen) {
+                    publishWbPresence(false, localWbColor);
+                  }
+                  setWhiteboardOpen(false);
+                }}
+                onColorChange={(color) => {
+                  setMyWbColor(color);
+                  publishWbPresence(false, color);
+                }}
+                onPresenceChange={(active) => publishWbPresence(active, localWbColor)}
               />
               <div className="hidden lg:flex flex-col gap-2.5 overflow-y-auto studio-scroll">
                 {pagedParticipants.slice(0, 4).map((p) => (
@@ -2140,7 +2383,7 @@ function ActiveMeetingRoom({
 
       {/* Redesigned Floating Acoustic Glass Control Dock */}
       <footer className="relative z-20 flex shrink-0 items-center justify-center px-2 pt-1.5 pb-safe sm:px-4 sm:pb-4">
-        <div className="relative flex max-w-full items-center gap-1.5 overflow-x-auto rounded-2xl glass-panel-strong px-2.5 py-2 sm:gap-2 sm:overflow-visible sm:px-3.5 sm:py-2.5 shadow-[0_20px_50px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.14)]">
+        <div className="relative flex max-w-full items-center gap-1.5 overflow-x-auto studio-scroll rounded-2xl glass-panel-strong px-2.5 py-2 sm:gap-2 sm:overflow-visible sm:px-3.5 sm:py-2.5 shadow-[0_20px_50px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.14)]">
           {/* Media Controls Group */}
           {canPublish && (
             <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-studio-deep/55 p-1">
@@ -2180,7 +2423,7 @@ function ActiveMeetingRoom({
                 aria-label="Share screen"
                 title="Share screen, window or tab (S)"
                 className={cn(
-                  "hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
                   screenOn
                     ? "bg-signal text-studio-deep shadow-[0_4px_14px_rgba(45,212,191,0.35)]"
                     : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
@@ -2318,7 +2561,7 @@ function ActiveMeetingRoom({
               aria-label="Captions and Transcript"
               title="Live Captions & Transcript"
               className={cn(
-                "hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
                 captionsOn || drawer === "transcript"
                   ? "bg-signal-dim text-signal"
                   : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
@@ -2333,7 +2576,7 @@ function ActiveMeetingRoom({
               aria-label="Polls Q&A and Breakouts"
               title="Polls, Q&A & Breakout Rooms"
               className={cn(
-                "hidden md:inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
                 drawer === "polls" || drawer === "qa" || drawer === "breakout"
                   ? "bg-signal-dim text-signal"
                   : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
@@ -2342,7 +2585,7 @@ function ActiveMeetingRoom({
               <BarChart3 className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </button>
 
-            <div className="relative hidden sm:block">
+            <div className="relative">
               <button
                 type="button"
                 onClick={() => setRecordMenuOpen((v) => !v)}
@@ -2410,7 +2653,7 @@ function ActiveMeetingRoom({
 
             <button
               type="button"
-              onClick={onLeave}
+              onClick={requestLeave}
               className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-danger px-3.5 text-[13px] font-medium text-white shadow-[0_6px_20px_rgba(229,72,77,0.35)] hover:bg-[#d53c41] active:scale-[0.98] transition-all cursor-pointer sm:px-5"
             >
               <PhoneOff className="h-4 w-4" strokeWidth={1.9} />
@@ -2419,6 +2662,161 @@ function ActiveMeetingRoom({
           </div>
         </div>
       </footer>
+
+      {/* Host Leave Guard: transfer host or end meeting before leaving */}
+      {leaveOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="leave-dialog-title"
+            className="w-full max-w-[440px] space-y-4 rounded-[18px] glass-panel-strong p-5 sm:p-6 max-h-[90dvh] overflow-y-auto studio-scroll"
+          >
+            {leaveStep === "menu" && (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-mono text-[11px] text-amber">
+                      You&apos;re the host
+                    </p>
+                    <h2 id="leave-dialog-title" className="mt-1 text-[18px] font-medium">
+                      Before you leave
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLeaveOpen(false)}
+                    aria-label="Close leave dialog"
+                    className="glass-control inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <p className="text-[13.5px] leading-[1.6] text-studio-secondary">
+                  A meeting can&apos;t continue without a host. Transfer host controls to
+                  another participant, or end the meeting for everyone.
+                </p>
+
+                <div>
+                  <label
+                    htmlFor="transfer-host-select"
+                    className="block text-[12.5px] font-medium text-studio-secondary"
+                  >
+                    Transfer host to
+                  </label>
+                  {otherParticipants.length === 0 ? (
+                    <p className="mt-2 rounded-[9px] bg-studio-deep/70 px-3 py-2.5 text-[12.5px] text-studio-muted">
+                      No other participants are in the room yet. You can end the meeting.
+                    </p>
+                  ) : (
+                    <select
+                      id="transfer-host-select"
+                      value={transferTargetId}
+                      onChange={(e) => setTransferTargetId(e.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 text-[13px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+                    >
+                      <option value="">Select a participant</option>
+                      {otherParticipants.map((p) => (
+                        <option key={p.identity} value={p.identity}>
+                          {nameOverrides[p.identity] || p.name || p.identity}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={!transferTarget}
+                    onClick={() => setLeaveStep("transfer")}
+                    className="h-10 w-full rounded-[9px] bg-studio-text text-[13.5px] font-medium text-studio-deep disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    Transfer host &amp; leave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeaveStep("end")}
+                    className="h-10 w-full rounded-[9px] bg-danger-soft text-[13.5px] font-medium text-danger cursor-pointer"
+                  >
+                    End meeting for all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeaveOpen(false)}
+                    className="glass-control h-10 w-full rounded-[9px] text-[13.5px] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </>
+            )}
+
+            {leaveStep === "transfer" && (
+              <>
+                <div>
+                  <p className="font-mono text-[11px] text-amber">Confirm host transfer</p>
+                  <h2 id="leave-dialog-title" className="mt-1 text-[18px] font-medium">
+                    Make {transferTargetName || "this participant"} the host?
+                  </h2>
+                </div>
+                <p className="text-[13.5px] leading-[1.6] text-studio-secondary">
+                  <span className="font-medium text-studio-text">{transferTargetName}</span>{" "}
+                  will receive host controls immediately, and you will leave the meeting.
+                  This cannot be undone after you leave.
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setLeaveStep("menu")}
+                    className="glass-control h-10 rounded-[9px] px-4 text-[13.5px] cursor-pointer"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void confirmTransferHost()}
+                    className="inline-flex h-10 items-center justify-center rounded-[9px] bg-studio-text px-4 text-[13.5px] font-medium text-studio-deep cursor-pointer"
+                  >
+                    Confirm transfer &amp; leave
+                  </button>
+                </div>
+              </>
+            )}
+
+            {leaveStep === "end" && (
+              <>
+                <div>
+                  <p className="font-mono text-[11px] text-danger">End meeting</p>
+                  <h2 id="leave-dialog-title" className="mt-1 text-[18px] font-medium">
+                    End the meeting for everyone?
+                  </h2>
+                </div>
+                <p className="text-[13.5px] leading-[1.6] text-studio-secondary">
+                  All participants will be removed from the room and the meeting will close.
+                  This cannot be undone.
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setLeaveStep("menu")}
+                    className="glass-control h-10 rounded-[9px] px-4 text-[13.5px] cursor-pointer"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void confirmEndMeeting()}
+                    className="inline-flex h-10 items-center justify-center rounded-[9px] bg-danger px-4 text-[13.5px] font-medium text-white hover:bg-[#d53c41] cursor-pointer"
+                  >
+                    End meeting for all
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Personalize & Audio/Video Settings Modal */}
       {settingsOpen && (

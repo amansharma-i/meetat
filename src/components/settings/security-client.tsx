@@ -158,7 +158,7 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
             Security, 2FA &amp; Passkeys
           </h2>
           <p className="mt-1 text-[14px] text-studio-secondary">
-            Manage authenticator-app two-factor protection, WebAuthn passkeys, linked OAuth accounts, and intrusion firewall.
+            Manage authenticator-app two-factor protection, WebAuthn passkeys, and linked OAuth accounts.
           </p>
         </div>
 
@@ -401,7 +401,7 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
           </div>
         </section>
 
-        {/* Intrusion Firewall & Banned IPs */}
+        {/* Security event log (admin only) */}
         <SecurityMonitor />
     </div>
   );

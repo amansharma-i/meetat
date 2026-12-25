@@ -294,7 +294,7 @@ export function DeviceCheckStudio({
       {/* Preview Frame */}
       <div className="space-y-4">
         <div
-          className="relative aspect-[16/10] w-full overflow-hidden rounded-[18px] glass-panel-strong"
+          className="relative aspect-[4/3] w-full overflow-hidden rounded-[18px] glass-panel-strong"
           style={bgCss ? { background: bgCss } : undefined}
         >
           {/* Always mounted so videoRef.current is never null when attaching MediaStream */}
@@ -304,7 +304,7 @@ export function DeviceCheckStudio({
             playsInline
             muted
             className={cn(
-              "h-full w-full object-cover",
+              "h-full w-full object-cover object-[center_35%]",
               prefs.mirrorVideo && "-scale-x-100",
               !camActive && "hidden"
             )}

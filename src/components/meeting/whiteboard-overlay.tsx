@@ -5,6 +5,18 @@ import { Download, Eraser, PenTool, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { studioSound } from "@/lib/sounds";
 
+const BOARD_BG = "#0b0e14";
+
+export const WHITEBOARD_COLORS = [
+  "#2dd4bf",
+  "#f5b942",
+  "#e5484d",
+  "#60a5fa",
+  "#c084fc",
+  "#f472b6",
+  "#4ade80",
+];
+
 export type BoardStroke = {
   id: string;
   color: string;
@@ -13,33 +25,60 @@ export type BoardStroke = {
   y1: number;
   x2: number;
   y2: number;
+  /** Author attribution — optional for strokes created before attribution existed. */
+  authorId?: string;
+  authorName?: string;
+  authorColor?: string;
+  tool?: "pen" | "eraser";
+  createdAt?: number;
 };
 
-const SWATCHES = ["#edf1f7", "#2dd4bf", "#f5b942", "#e5484d", "#60a5fa"];
+export type BoardContributor = {
+  id: string;
+  name: string;
+  color: string;
+  strokes: number;
+  active: boolean;
+  lastAt: number;
+};
+
+export type WhiteboardAuthor = {
+  id: string;
+  name: string;
+  color: string;
+};
 
 export function WhiteboardOverlay({
   strokes,
+  localAuthor,
+  contributors,
   onStroke,
   onClear,
   onClose,
+  onColorChange,
+  onPresenceChange,
 }: {
   strokes: BoardStroke[];
+  localAuthor: WhiteboardAuthor;
+  contributors: BoardContributor[];
   onStroke: (stroke: BoardStroke) => void;
   onClear: () => void;
   onClose: () => void;
+  onColorChange: (color: string) => void;
+  onPresenceChange?: (active: boolean) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const lastRef = useRef<{ x: number; y: number } | null>(null);
 
-  const [color, setColor] = useState("#2dd4bf");
   const [eraser, setEraser] = useState(false);
 
   const drawSegment = useCallback((ctx: CanvasRenderingContext2D, s: BoardStroke) => {
     const w = ctx.canvas.width;
     const h = ctx.canvas.height;
+    const isEraser = s.tool === "eraser" || (!s.tool && s.color === BOARD_BG);
     ctx.beginPath();
-    ctx.strokeStyle = s.color;
+    ctx.strokeStyle = isEraser ? BOARD_BG : s.authorColor || s.color;
     ctx.lineWidth = s.width;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -54,7 +93,7 @@ export function WhiteboardOverlay({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.fillStyle = "#0b0e14";
+    ctx.fillStyle = BOARD_BG;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Subtle studio dot pattern on board
@@ -80,27 +119,36 @@ export function WhiteboardOverlay({
     e.currentTarget.setPointerCapture(e.pointerId);
     drawingRef.current = true;
     lastRef.current = getNormalizedPoint(e);
+    onPresenceChange?.(true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current || !lastRef.current) return;
     const next = getNormalizedPoint(e);
+    const isEraser = eraser;
     const stroke: BoardStroke = {
       id: `${Date.now()}-${Math.random()}`,
-      color: eraser ? "#0b0e14" : color,
-      width: eraser ? 20 : 3,
+      color: isEraser ? BOARD_BG : localAuthor.color,
+      width: isEraser ? 20 : 3,
       x1: lastRef.current.x,
       y1: lastRef.current.y,
       x2: next.x,
       y2: next.y,
+      authorId: localAuthor.id,
+      authorName: localAuthor.name,
+      authorColor: localAuthor.color,
+      tool: isEraser ? "eraser" : "pen",
+      createdAt: Date.now(),
     };
     lastRef.current = next;
     onStroke(stroke);
   };
 
-  const handlePointerUp = () => {
+  const stopDrawing = () => {
+    const wasDrawing = drawingRef.current;
     drawingRef.current = false;
     lastRef.current = null;
+    if (wasDrawing) onPresenceChange?.(false);
   };
 
   const handleDownload = () => {
@@ -113,35 +161,45 @@ export function WhiteboardOverlay({
     link.click();
   };
 
+  const activeCount = contributors.filter((c) => c.active).length;
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[14px] glass-panel-strong">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3.5 py-2.5">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[14px] glass-panel-strong">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3 py-2.5 sm:px-3.5">
         <div className="flex items-center gap-2">
           <span className="font-mono text-[12px] font-medium text-studio-text">
             Whiteboard
           </span>
-          <span className="text-[11px] text-studio-muted">Synced live</span>
+          <span className="text-[11px] text-studio-muted">
+            Synced live{activeCount > 0 ? ` · ${activeCount} writing` : ""}
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {SWATCHES.map((sw) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-0.5 hidden font-mono text-[10px] uppercase tracking-wider text-studio-muted sm:inline">
+            Your color
+          </span>
+          {WHITEBOARD_COLORS.map((sw) => (
             <button
               key={sw}
               type="button"
               aria-label={`Select color ${sw}`}
+              title="Your whiteboard color"
               onClick={() => {
                 setEraser(false);
-                setColor(sw);
+                onColorChange(sw);
               }}
               className={cn(
                 "h-6 w-6 rounded-full cursor-pointer transition-transform",
-                !eraser && color === sw && "ring-2 ring-studio-text ring-offset-2 ring-offset-studio-bg scale-105"
+                !eraser &&
+                  localAuthor.color.toLowerCase() === sw.toLowerCase() &&
+                  "ring-2 ring-studio-text ring-offset-2 ring-offset-studio-bg scale-105"
               )}
               style={{ backgroundColor: sw }}
             />
           ))}
 
-          <span className="mx-1 h-4 w-px bg-hairline" />
+          <span className="mx-1 hidden h-4 w-px bg-hairline sm:inline-block" />
 
           <button
             type="button"
@@ -201,15 +259,53 @@ export function WhiteboardOverlay({
         </div>
       </div>
 
-      <div className="relative flex-1 overflow-hidden bg-studio-bg">
+      {/* Contributor legend — shows who is writing / wrote and in their color */}
+      <div className="flex min-h-[40px] flex-wrap items-center gap-1.5 border-b border-hairline px-3 py-2 sm:px-3.5">
+        <span className="mr-1 font-mono text-[10px] uppercase tracking-wider text-studio-muted">
+          On this board
+        </span>
+        {contributors.length === 0 ? (
+          <span className="text-[11.5px] text-studio-muted">
+            No one has drawn yet — your strokes will be labeled with your name.
+          </span>
+        ) : (
+          contributors.map((c) => (
+            <span
+              key={c.id}
+              className={cn(
+                "inline-flex max-w-[210px] items-center gap-1.5 rounded-full px-2 py-1 text-[11px] shadow-[inset_0_0_0_1px_var(--line-subtle)]",
+                c.active ? "bg-studio-raised text-studio-text" : "bg-studio-deep/60 text-studio-secondary"
+              )}
+              title={`${c.name}: ${c.strokes} stroke${c.strokes === 1 ? "" : "s"}`}
+            >
+              <span
+                className={cn(
+                  "h-2.5 w-2.5 shrink-0 rounded-full",
+                  c.active && "animate-pulse"
+                )}
+                style={{ backgroundColor: c.color }}
+              />
+              <span className="truncate font-medium">
+                {c.id === localAuthor.id ? `${c.name} (You)` : c.name}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-studio-muted">
+                {c.active ? "writing…" : `${c.strokes}`}
+              </span>
+            </span>
+          ))
+        )}
+      </div>
+
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-studio-bg">
         <canvas
           ref={canvasRef}
           width={1280}
           height={720}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerUp={stopDrawing}
+          onPointerLeave={stopDrawing}
+          onPointerCancel={stopDrawing}
           className="h-full w-full touch-none cursor-crosshair object-contain"
         />
       </div>

@@ -98,6 +98,12 @@ export async function POST(request: NextRequest) {
     );
     const inviteEmails = normalizeEmails(body.inviteEmails);
     const passcodeClean = body.passcode?.trim() || "";
+    if (!passcodeClean) {
+      return NextResponse.json(
+        { error: "Enter a meeting passcode." },
+        { status: 400 }
+      );
+    }
 
     const meeting = await db.createMeeting({
       roomCode: finalCode,
@@ -117,7 +123,7 @@ export async function POST(request: NextRequest) {
       autoRecord: Boolean(body.autoRecord),
       allowFileSharing: body.allowFileSharing ?? true,
       allowPolls: body.allowPolls ?? true,
-      passcodeHash: passcodeClean ? hashToken(passcodeClean) : null,
+      passcodeHash: hashToken(passcodeClean),
       endedAt: null,
     });
 

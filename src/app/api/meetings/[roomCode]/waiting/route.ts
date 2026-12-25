@@ -30,7 +30,14 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const meeting = await db.findMeetingByRoomCode(clean);
-  if (meeting && meeting.hostId !== user.id) {
+  const isHost = Boolean(meeting && meeting.hostId === user.id);
+  const isCoHost = Boolean(
+    meeting &&
+      (meeting.coHostEmails ?? []).some(
+        (c) => c.toLowerCase() === user.email.toLowerCase()
+      )
+  );
+  if (meeting && !isHost && !isCoHost) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -73,8 +80,18 @@ export async function PATCH(
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
   const meeting = await db.findMeetingByRoomCode(clean);
-  if (meeting && meeting.hostId !== user.id) {
-    return NextResponse.json({ error: "Only the host can admit guests." }, { status: 403 });
+  const isHost = Boolean(meeting && meeting.hostId === user.id);
+  const isCoHost = Boolean(
+    meeting &&
+      (meeting.coHostEmails ?? []).some(
+        (c) => c.toLowerCase() === user.email.toLowerCase()
+      )
+  );
+  if (meeting && !isHost && !isCoHost) {
+    return NextResponse.json(
+      { error: "Only the host or co-host can admit guests." },
+      { status: 403 }
+    );
   }
 
   const body = (await request.json()) as {

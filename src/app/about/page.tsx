@@ -62,8 +62,8 @@ export default function AboutPage() {
           </p>
           <p>
             <strong className="text-studio-text">Security by default.</strong>{" "}
-            Every room uses scoped server-signed JWT grants, optional passcodes, waiting
-            room admission, 2FA authenticator protection, and automated intrusion blocking.
+            Every room uses scoped server-signed JWT grants, meeting passcodes, waiting
+            room admission, 2FA authenticator protection, and request filtering.
           </p>
           <p>
             <strong className="text-studio-text">Own your stack.</strong>{" "}

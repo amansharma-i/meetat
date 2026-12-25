@@ -142,6 +142,18 @@ export function PreJoinLobby({
   }, []);
 
   useEffect(() => {
+    if (initialPasscode) return;
+    try {
+      const savedPasscode = window.sessionStorage.getItem(
+        `meetat:room-passcode:${room}`
+      );
+      if (savedPasscode) setPasscode(savedPasscode);
+    } catch {
+      // Ignore storage access errors.
+    }
+  }, [room, initialPasscode]);
+
+  useEffect(() => {
     let cancelled = false;
 
     const stopStream = () => {
@@ -283,7 +295,7 @@ export function PreJoinLobby({
         <div className="grid w-full gap-6 lg:grid-cols-[1.25fr_0.75fr] lg:items-center">
           {/* Camera preview frame */}
           <div
-            className="relative aspect-[16/10] w-full overflow-hidden rounded-[18px] glass-panel-strong"
+            className="relative aspect-[4/3] w-full overflow-hidden rounded-[18px] glass-panel-strong"
             style={getBackgroundCss(virtualBg) ? { background: getBackgroundCss(virtualBg) } : undefined}
           >
             {/* Always mounted so videoRef.current is always available */}
@@ -293,7 +305,7 @@ export function PreJoinLobby({
               playsInline
               muted
               className={cn(
-                "h-full w-full object-cover -scale-x-100",
+                "h-full w-full object-cover object-[center_35%] -scale-x-100",
                 !(videoEnabled && canPublish) && "hidden"
               )}
             />

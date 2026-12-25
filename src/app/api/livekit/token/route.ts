@@ -77,13 +77,6 @@ export async function POST(request: NextRequest) {
       );
       effectiveRole = isHost ? "host" : isCoHost ? "cohost" : "participant";
 
-      if (meeting.locked && !isHost && !isCoHost) {
-        return NextResponse.json(
-          { error: "This room is locked by the host.", code: "ROOM_LOCKED" },
-          { status: 403 }
-        );
-      }
-
       // Enforce room-level bans issued by the host
       const isBannedFromRoom = (meeting.bannedEntries ?? []).some((b) => {
         if (currentUser?.email && b.email && b.email.toLowerCase() === currentUser.email.toLowerCase()) {
@@ -128,7 +121,8 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      if (meeting.waitingRoom && !isHost && !isCoHost && !isBreakout) {
+      // Locked rooms and waiting-room-enabled rooms both require host admission.
+      if ((meeting.waitingRoom || meeting.locked) && !isHost && !isCoHost && !isBreakout) {
         const entryId = (body.waitingEntryId ?? "").trim();
         const entry = entryId ? await db.findWaitingEntry(entryId) : undefined;
         if (!entry || entry.roomCode !== policyRoom) {
@@ -203,6 +197,7 @@ export async function POST(request: NextRequest) {
       metadata: JSON.stringify({
         role: effectiveRole,
         mode: effectiveMode,
+        userId: currentUser?.id,
         email: currentUser?.email ?? undefined,
         avatarUrl: safeAvatarUrl,
       }),

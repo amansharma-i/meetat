@@ -77,6 +77,21 @@ export type DataPayload =
   | { type: "wb_stroke"; stroke: BoardStroke }
   | { type: "wb_snapshot"; strokes: BoardStroke[] }
   | { type: "wb_clear" }
+  | {
+      type: "wb_presence";
+      identity: string;
+      name: string;
+      color: string;
+      active: boolean;
+      timestamp: number;
+    }
+  | {
+      type: "host_transfer";
+      fromId: string;
+      fromName: string;
+      toId: string;
+      toName: string;
+    }
   | { type: "caption"; sender: string; text: string; timestamp: number }
   | {
       type: "rename";

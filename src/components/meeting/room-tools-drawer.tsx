@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { UserAvatar } from "@/components/user-avatar";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 import { downloadTextFile } from "@/lib/video-effects";
 import { studioSound, type StudioSound } from "@/lib/sounds";
@@ -295,14 +296,17 @@ export function RoomToolsDrawer({
             ? "Sound Effects"
             : drawer}
         </span>
-        <button
-          type="button"
-          onClick={() => setDrawer(null)}
-          aria-label="Close panel"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-studio-muted hover:bg-studio-raised hover:text-studio-text cursor-pointer"
-        >
-          <X className="h-4 w-4" strokeWidth={1.6} />
-        </button>
+        <div className="flex items-center gap-1">
+          <ThemeToggle className="h-8 w-8" />
+          <button
+            type="button"
+            onClick={() => setDrawer(null)}
+            aria-label="Close panel"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-studio-muted hover:bg-studio-raised hover:text-studio-text cursor-pointer"
+          >
+            <X className="h-4 w-4" strokeWidth={1.6} />
+          </button>
+        </div>
       </div>
 
       {/* Tab rail */}

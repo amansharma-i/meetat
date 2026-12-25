@@ -23,20 +23,11 @@ export type SecurityEvent = {
   timestamp: string;
 };
 
-export type BanRecord = {
-  ip: string;
-  reason: string;
-  permanent: boolean;
-  expiresAt: string | null;
-  bannedAt: string;
-  strikes: number;
-};
-
-// In-memory fast sliding-window rate limiter & strike tracker
+// In-memory fast sliding-window rate limiter & strike tracker.
+// Strikes are used for logging/severity only — ordinary visitors are never auto IP-banned.
 const rateBuckets = new Map<string, number[]>();
 const strikeMap = new Map<string, number>();
 
-const AUTO_BAN_STRIKE_THRESHOLD = 8;
 const NO_ID = { projection: { _id: 0 } } as const;
 
 const SUSPICIOUS_PATH_PATTERNS = [
@@ -57,11 +48,6 @@ const MALICIOUS_PAYLOAD_PATTERNS = [
   { type: "path_traversal" as const, regex: /(\.\.\/|\.\.\\|%2e%2e%2f)/i },
 ];
 
-async function bansCollection() {
-  const db = await getDb();
-  return db.collection<BanRecord>("securityBans");
-}
-
 async function eventsCollection() {
   const db = await getDb();
   return db.collection<SecurityEvent>("securityEvents");
@@ -77,17 +63,6 @@ export function getClientIp(headers: Headers): string {
   );
 }
 
-export async function isIpBanned(ip: string): Promise<BanRecord | null> {
-  if (ip === "127.0.0.1" || ip === "::1") return null; // Never lock out local dev loopback
-  const bans = await bansCollection();
-  const rec = await bans.findOne({ ip }, NO_ID);
-  if (!rec) return null;
-  if (!rec.permanent && rec.expiresAt && new Date(rec.expiresAt).getTime() < Date.now()) {
-    return null;
-  }
-  return rec;
-}
-
 export async function logSecurityEvent(
   event: Omit<SecurityEvent, "id" | "timestamp">
 ): Promise<SecurityEvent> {
@@ -99,61 +74,6 @@ export async function logSecurityEvent(
   };
   await events.insertOne({ ...full });
   return full;
-}
-
-export async function banIp(
-  ip: string,
-  reason: string,
-  options?: { permanent?: boolean; minutes?: number; eventPath?: string }
-): Promise<BanRecord> {
-  const bans = await bansCollection();
-  const events = await eventsCollection();
-  const permanent = options?.permanent ?? true;
-  const expiresAt = permanent
-    ? null
-    : new Date(Date.now() + (options?.minutes ?? 60) * 60 * 1000).toISOString();
-
-  const strikes = (strikeMap.get(ip) ?? 0) + 1;
-
-  const record: BanRecord = {
-    ip,
-    reason,
-    permanent,
-    expiresAt,
-    bannedAt: new Date().toISOString(),
-    strikes,
-  };
-
-  await bans.updateOne({ ip }, { $set: record }, { upsert: true });
-  await events.insertOne({
-    id: crypto.randomUUID(),
-    ip,
-    type: options?.eventPath === "manual" ? "manual_ban" : "auto_ban",
-    severity: "critical",
-    path: options?.eventPath ?? "/",
-    detail: reason,
-    timestamp: new Date().toISOString(),
-  });
-
-  return record;
-}
-
-export async function unbanIp(ip: string): Promise<boolean> {
-  const bans = await bansCollection();
-  const events = await eventsCollection();
-  const res = await bans.deleteOne({ ip });
-  if (res.deletedCount === 0) return false;
-  strikeMap.delete(ip);
-  await events.insertOne({
-    id: crypto.randomUUID(),
-    ip,
-    type: "unban",
-    severity: "low",
-    path: "/api/security/events",
-    detail: "IP manually unbanned by host",
-    timestamp: new Date().toISOString(),
-  });
-  return true;
 }
 
 export async function recordStrike(
@@ -174,19 +94,12 @@ export async function recordStrike(
   await logSecurityEvent({
     ip,
     type,
-    severity: next >= AUTO_BAN_STRIKE_THRESHOLD ? "critical" : weight >= 3 ? "high" : "medium",
+    severity: weight >= 3 ? "high" : "medium",
     path: pathName,
     detail,
   });
 
-  if (next >= AUTO_BAN_STRIKE_THRESHOLD) {
-    await banIp(ip, `Auto-banned after repeated security violations: ${detail}`, {
-      permanent: true,
-      eventPath: pathName,
-    });
-    return { banned: true, strikes: next };
-  }
-
+  // Never auto-ban an IP. Repeated attempts are logged for admin review only.
   return { banned: false, strikes: next };
 }
 
@@ -218,7 +131,7 @@ export async function inspectPayloadForAttack(
   for (const rule of MALICIOUS_PAYLOAD_PATTERNS) {
     if (rule.regex.test(rawPayload)) {
       const reason = `Blocked ${rule.type.replace("_", " ")} attempt`;
-      await recordStrike(ip, rule.type, pathName, reason, AUTO_BAN_STRIKE_THRESHOLD);
+      await recordStrike(ip, rule.type, pathName, reason, 3);
       return { blocked: true, reason };
     }
   }
@@ -230,17 +143,13 @@ export function isSuspiciousPath(pathname: string): boolean {
 }
 
 export async function getSecuritySnapshot() {
-  const bans = await bansCollection();
   const events = await eventsCollection();
-  const [banList, eventList, totalEventCount] = await Promise.all([
-    bans.find({}, NO_ID).sort({ bannedAt: -1 }).toArray(),
+  const [eventList, totalEventCount] = await Promise.all([
     events.find({}, NO_ID).sort({ timestamp: -1 }).limit(100).toArray(),
     events.countDocuments(),
   ]);
   return {
-    bans: banList,
     events: eventList,
-    activeBanCount: banList.length,
     totalEventCount,
   };
 }

@@ -67,6 +67,7 @@ export async function POST(
       | "toggle_screen_lock"
       | "add_cohost"
       | "remove_cohost"
+      | "transfer_host"
       | "end_meeting";
     identity?: string;
     email?: string;
@@ -237,6 +238,77 @@ export async function POST(
         roomCode: clean,
       });
       return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === "transfer_host") {
+      if (!meeting || !isHost) {
+        return NextResponse.json(
+          { error: "Only the primary host can transfer host controls." },
+          { status: 403 }
+        );
+      }
+      if (!body.identity) {
+        return NextResponse.json(
+          { error: "Choose a participant to transfer host controls to." },
+          { status: 400 }
+        );
+      }
+      let targetName = (body.name ?? "").trim() || body.identity;
+      let targetEmail = (body.email ?? "").trim().toLowerCase() || undefined;
+      let targetUserId: string | undefined;
+      try {
+        const list = await svc.listParticipants(clean);
+        const found = list.find((p) => p.identity === body.identity);
+        if (found) {
+          targetName = found.name || targetName;
+          if (found.metadata) {
+            const meta = JSON.parse(found.metadata) as {
+              userId?: string;
+              email?: string;
+            };
+            if (meta.userId) targetUserId = meta.userId;
+            if (meta.email) targetEmail = meta.email.toLowerCase();
+          }
+        }
+      } catch {
+        // Proceed with provided details if listing participants fails.
+      }
+
+      let targetUser = targetUserId
+        ? await db.findUserById(targetUserId)
+        : undefined;
+      if (!targetUser && targetEmail) {
+        targetUser = await db.findUserByEmail(targetEmail);
+      }
+
+      await db.logActivity({
+        userId: user.id,
+        category: "cohost",
+        action: "Host transferred",
+        detail: `Transferred host controls for "${meeting.title}" (${clean}) to ${targetName}`,
+        roomCode: clean,
+      });
+
+      if (!targetUser) {
+        // Guest participants don't have an account to persist hostId to.
+        // The in-room transfer still takes effect immediately via data broadcast.
+        return NextResponse.json({ ok: true, persisted: false, targetName });
+      }
+
+      const nextCoHosts = (meeting.coHostEmails ?? []).filter(
+        (e) => e.toLowerCase() !== targetUser.email.toLowerCase()
+      );
+      const updated = await db.updateMeeting(clean, {
+        hostId: targetUser.id,
+        coHostEmails: nextCoHosts,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        persisted: true,
+        meeting: updated,
+        targetName,
+      });
     }
 
     if (body.action === "end_meeting") {

@@ -2,9 +2,10 @@
 
 import { useState, FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Plus } from "lucide-react";
-import { generateRoomCode, sanitizeRoomCode, cn } from "@/lib/utils";
+import { ArrowRight, Lock, Plus } from "lucide-react";
+import { sanitizeRoomCode, cn } from "@/lib/utils";
 import { studioSound } from "@/lib/sounds";
+import { CreateMeetingModal } from "@/components/meeting/create-meeting-modal";
 
 type RoomLauncherProps = {
   className?: string;
@@ -15,14 +16,19 @@ export function RoomLauncher({ className }: RoomLauncherProps) {
   const [code, setCode] = useState("");
   const [mode, setMode] = useState<"meeting" | "webinar">("meeting");
   const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  // Join flow: prompt for the passcode when the room is protected
+  const [joinPasscode, setJoinPasscode] = useState("");
+  const [joinNeedsPasscode, setJoinNeedsPasscode] = useState(false);
+  const [joinChecking, setJoinChecking] = useState(false);
 
   const handleCreate = () => {
     studioSound.play("click");
-    const room = generateRoomCode();
-    router.push(mode === "webinar" ? `/room/${room}?mode=webinar` : `/room/${room}`);
+    setCreateOpen(true);
   };
 
-  const handleJoin = (e: FormEvent) => {
+  const handleJoin = async (e: FormEvent) => {
     e.preventDefault();
     const clean = sanitizeRoomCode(code);
     if (!clean) {
@@ -30,7 +36,39 @@ export function RoomLauncher({ className }: RoomLauncherProps) {
       return;
     }
     setError(null);
+
+    if (!joinNeedsPasscode) {
+      setJoinChecking(true);
+      try {
+        const res = await fetch(`/api/meetings/${encodeURIComponent(clean)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.meeting?.hasPasscode) {
+            setJoinNeedsPasscode(true);
+            setJoinChecking(false);
+            return;
+          }
+        }
+      } catch {
+        // If lookup fails, continue to the lobby which will prompt if needed.
+      }
+      setJoinChecking(false);
+    } else if (!joinPasscode.trim()) {
+      setError("Enter the meeting passcode.");
+      return;
+    }
+
     studioSound.play("click");
+    try {
+      if (joinPasscode.trim()) {
+        window.sessionStorage.setItem(
+          `meetat:room-passcode:${clean}`,
+          joinPasscode.trim()
+        );
+      }
+    } catch {
+      // Ignore storage errors; the pre-join lobby will still prompt.
+    }
     router.push(mode === "webinar" ? `/room/${clean}?mode=webinar` : `/room/${clean}`);
   };
 
@@ -57,23 +95,55 @@ export function RoomLauncher({ className }: RoomLauncherProps) {
               value={code}
               onChange={(e) => {
                 setCode(e.target.value);
+                setJoinNeedsPasscode(false);
+                setJoinPasscode("");
                 if (error) setError(null);
               }}
               placeholder="Enter room code"
               autoComplete="off"
-              className="h-12 w-full rounded-[10px] bg-studio-surface/85 px-4 text-[14px] text-studio-text placeholder:text-studio-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.06),inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)] transition-shadow"
+              className="h-12 w-full rounded-[10px] bg-studio-surface/85 px-4 text-[16px] text-studio-text placeholder:text-studio-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.06),inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)] transition-shadow sm:text-[14px]"
             />
           </div>
           <button
             type="submit"
+            disabled={joinChecking}
             aria-label="Join room"
-            className="glass-control inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium text-studio-text cursor-pointer"
+            className="glass-control inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium text-studio-text disabled:opacity-60 cursor-pointer"
           >
-            Join
+            {joinChecking ? "..." : "Join"}
             <ArrowRight className="h-4 w-4 text-studio-secondary" strokeWidth={1.7} />
           </button>
         </form>
       </div>
+
+      {joinNeedsPasscode && (
+        <div className="mx-auto mt-3 max-w-[360px] text-left">
+          <label
+            htmlFor="room-passcode-input"
+            className="flex items-center gap-1.5 text-[12.5px] font-medium text-studio-secondary"
+          >
+            <Lock className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
+            Meeting passcode
+          </label>
+          <input
+            id="room-passcode-input"
+            type="password"
+            required
+            maxLength={24}
+            value={joinPasscode}
+            onChange={(e) => {
+              setJoinPasscode(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="Enter the passcode shared by the host"
+            autoComplete="off"
+            className="mt-1.5 h-11 w-full rounded-[10px] bg-studio-surface/85 px-3.5 font-mono text-[16px] text-studio-text placeholder:font-sans placeholder:text-studio-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.06),inset_0_0_0_1px_rgba(237,241,247,0.1)] focus:outline-none focus:shadow-[inset_0_0_0_1.5px_rgba(45,212,191,0.75)] sm:text-[14px]"
+          />
+          <p className="mt-1.5 text-[12px] text-studio-muted">
+            This room is passcode protected. Enter the passcode to continue.
+          </p>
+        </div>
+      )}
 
       <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-[12px] text-studio-muted">
         <span>Room type</span>
@@ -113,6 +183,19 @@ export function RoomLauncher({ className }: RoomLauncherProps) {
           {error}
         </p>
       )}
+
+      <CreateMeetingModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        initialMode={mode}
+        onCreated={(meeting) => {
+          router.push(
+            meeting.mode === "webinar"
+              ? `/room/${meeting.roomCode}?mode=webinar`
+              : `/room/${meeting.roomCode}`
+          );
+        }}
+      />
     </div>
   );
 }

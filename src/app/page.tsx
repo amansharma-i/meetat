@@ -66,7 +66,7 @@ const CAPABILITIES = [
     icon: ShieldCheck,
     title: "Co-hosts, passkeys & security",
     description:
-      "Assign co-hosts, lock rooms or screen sharing, optional passcodes, waiting rooms, 2FA, WebAuthn passkeys, reCAPTCHA v3, and auto-ban firewall.",
+      "Assign co-hosts, lock rooms or screen sharing, meeting passcodes, waiting rooms, 2FA, WebAuthn passkeys, reCAPTCHA v3, and request filtering.",
   },
 ];
 

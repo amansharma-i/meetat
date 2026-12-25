@@ -7,14 +7,14 @@ import { SiteFooter } from "@/components/site-footer";
 export const metadata: Metadata = {
   title: "Security",
   description:
-    "How MeetAt protects video meetings, accounts, and infrastructure with edge firewall rules, 2FA, passcodes, and scoped LiveKit tokens.",
+    "How MeetAt protects video meetings, accounts, and infrastructure with request filtering, 2FA, passcodes, and scoped LiveKit tokens.",
 };
 
 const PILLARS = [
   {
     icon: ShieldAlert,
-    title: "Edge firewall & auto-ban",
-    body: "Vulnerability scanners (/.env, /.git, /wp-admin), SQL injection, XSS, and path traversal probes are blocked at the middleware layer and trigger automatic IP bans.",
+    title: "Request filtering & logging",
+    body: "Vulnerability scanners (/.env, /.git, /wp-admin), SQL injection, XSS, and path traversal probes are blocked and logged for review. Ordinary visitors are never automatically IP-banned.",
   },
   {
     icon: KeyRound,
