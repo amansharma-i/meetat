@@ -7,7 +7,7 @@ import {
   recordStrike,
 } from "@/lib/security/defense";
 
-export function guardApiRequest(
+export async function guardApiRequest(
   request: NextRequest,
   options: {
     bucket: string;
@@ -15,11 +15,11 @@ export function guardApiRequest(
     windowMs: number;
     rawBody?: string;
   }
-): NextResponse | null {
+): Promise<NextResponse | null> {
   const ip = getClientIp(request.headers);
   const pathName = request.nextUrl.pathname;
 
-  const ban = isIpBanned(ip);
+  const ban = await isIpBanned(ip);
   if (ban) {
     return NextResponse.json(
       {
@@ -31,7 +31,7 @@ export function guardApiRequest(
   }
 
   if (options.rawBody) {
-    const attack = inspectPayloadForAttack(ip, pathName, options.rawBody);
+    const attack = await inspectPayloadForAttack(ip, pathName, options.rawBody);
     if (attack.blocked) {
       return NextResponse.json(
         {
@@ -45,7 +45,7 @@ export function guardApiRequest(
 
   const rl = checkRateLimit(ip, options.bucket, options.maxRequests, options.windowMs);
   if (!rl.allowed) {
-    const res = recordStrike(
+    const res = await recordStrike(
       ip,
       "rate_limit",
       pathName,

@@ -14,7 +14,7 @@ export const runtime = "nodejs";
 export async function POST(request: NextRequest) {
   try {
     const rawText = await request.text();
-    const blocked = guardApiRequest(request, {
+    const blocked = await guardApiRequest(request, {
       bucket: "auth-login",
       maxRequests: 12,
       windowMs: 60_000,
@@ -33,9 +33,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const user = db.findUserByEmail(email);
+    const user = await db.findUserByEmail(email);
     if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
-      recordStrike(
+      await recordStrike(
         getClientIp(request.headers),
         "brute_force",
         "/api/auth/login",
@@ -61,7 +61,7 @@ export async function POST(request: NextRequest) {
 
     if (user.twoFactorEnabled && user.twoFactorSecret) {
       const challengeToken = generateSessionToken();
-      db.createToken({
+      await db.createToken({
         email: user.email,
         purpose: "two_factor_challenge",
         codeHash: hashToken(challengeToken),

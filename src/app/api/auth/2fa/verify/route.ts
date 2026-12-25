@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 export async function POST(request: NextRequest) {
   try {
     const rawText = await request.text();
-    const blocked = guardApiRequest(request, {
+    const blocked = await guardApiRequest(request, {
       bucket: "auth-2fa",
       maxRequests: 10,
       windowMs: 60_000,
@@ -35,12 +35,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const user = db.findUserByEmail(email);
+    const user = await db.findUserByEmail(email);
     if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
       return NextResponse.json({ error: "Invalid verification request." }, { status: 400 });
     }
 
-    const challengeOk = db.consumeMatchingToken(
+    const challengeOk = await db.consumeMatchingToken(
       email,
       "two_factor_challenge",
       hashToken(challengeToken)
@@ -60,12 +60,12 @@ export async function POST(request: NextRequest) {
       if (matchIdx !== -1) {
         verified = true;
         const remaining = user.recoveryCodeHashes.filter((_, i) => i !== matchIdx);
-        db.updateUser(user.id, { recoveryCodeHashes: remaining });
+        await db.updateUser(user.id, { recoveryCodeHashes: remaining });
       }
     }
 
     if (!verified) {
-      recordStrike(
+      await recordStrike(
         getClientIp(request.headers),
         "brute_force",
         "/api/auth/2fa/verify",

@@ -1,6 +1,5 @@
-import fs from "fs";
-import path from "path";
 import crypto from "crypto";
+import { getDb } from "@/lib/mongodb";
 
 export type ThreatSeverity = "low" | "medium" | "high" | "critical";
 
@@ -33,21 +32,12 @@ export type BanRecord = {
   strikes: number;
 };
 
-type SecurityStore = {
-  bans: BanRecord[];
-  events: SecurityEvent[];
-};
-
-const DATA_DIR = path.join(process.cwd(), ".meetat-data");
-const SECURITY_FILE = path.join(DATA_DIR, "security.json");
-
-const EMPTY_SECURITY: SecurityStore = { bans: [], events: [] };
-
 // In-memory fast sliding-window rate limiter & strike tracker
 const rateBuckets = new Map<string, number[]>();
 const strikeMap = new Map<string, number>();
 
 const AUTO_BAN_STRIKE_THRESHOLD = 8;
+const NO_ID = { projection: { _id: 0 } } as const;
 
 const SUSPICIOUS_PATH_PATTERNS = [
   /\/\.env/i,
@@ -67,32 +57,14 @@ const MALICIOUS_PAYLOAD_PATTERNS = [
   { type: "path_traversal" as const, regex: /(\.\.\/|\.\.\\|%2e%2e%2f)/i },
 ];
 
-function readSecurity(): SecurityStore {
-  try {
-    if (!fs.existsSync(SECURITY_FILE)) return { ...EMPTY_SECURITY };
-    const raw = fs.readFileSync(SECURITY_FILE, "utf8");
-    const parsed = JSON.parse(raw) as Partial<SecurityStore>;
-    return {
-      bans: parsed.bans ?? [],
-      events: parsed.events ?? [],
-    };
-  } catch {
-    return { ...EMPTY_SECURITY };
-  }
+async function bansCollection() {
+  const db = await getDb();
+  return db.collection<BanRecord>("securityBans");
 }
 
-function writeSecurity(data: SecurityStore) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmp = `${SECURITY_FILE}.tmp`;
-  // Keep latest 500 events so file stays compact.
-  const trimmed: SecurityStore = {
-    bans: data.bans,
-    events: data.events.slice(-500),
-  };
-  fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), "utf8");
-  fs.renameSync(tmp, SECURITY_FILE);
+async function eventsCollection() {
+  const db = await getDb();
+  return db.collection<SecurityEvent>("securityEvents");
 }
 
 export function getClientIp(headers: Headers): string {
@@ -105,10 +77,10 @@ export function getClientIp(headers: Headers): string {
   );
 }
 
-export function isIpBanned(ip: string): BanRecord | null {
+export async function isIpBanned(ip: string): Promise<BanRecord | null> {
   if (ip === "127.0.0.1" || ip === "::1") return null; // Never lock out local dev loopback
-  const store = readSecurity();
-  const rec = store.bans.find((b) => b.ip === ip);
+  const bans = await bansCollection();
+  const rec = await bans.findOne({ ip }, NO_ID);
   if (!rec) return null;
   if (!rec.permanent && rec.expiresAt && new Date(rec.expiresAt).getTime() < Date.now()) {
     return null;
@@ -116,32 +88,31 @@ export function isIpBanned(ip: string): BanRecord | null {
   return rec;
 }
 
-export function logSecurityEvent(
+export async function logSecurityEvent(
   event: Omit<SecurityEvent, "id" | "timestamp">
-): SecurityEvent {
-  const store = readSecurity();
+): Promise<SecurityEvent> {
+  const events = await eventsCollection();
   const full: SecurityEvent = {
     ...event,
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
   };
-  store.events.push(full);
-  writeSecurity(store);
+  await events.insertOne({ ...full });
   return full;
 }
 
-export function banIp(
+export async function banIp(
   ip: string,
   reason: string,
   options?: { permanent?: boolean; minutes?: number; eventPath?: string }
-): BanRecord {
-  const store = readSecurity();
+): Promise<BanRecord> {
+  const bans = await bansCollection();
+  const events = await eventsCollection();
   const permanent = options?.permanent ?? true;
   const expiresAt = permanent
     ? null
     : new Date(Date.now() + (options?.minutes ?? 60) * 60 * 1000).toISOString();
 
-  const existingIdx = store.bans.findIndex((b) => b.ip === ip);
   const strikes = (strikeMap.get(ip) ?? 0) + 1;
 
   const record: BanRecord = {
@@ -153,13 +124,8 @@ export function banIp(
     strikes,
   };
 
-  if (existingIdx !== -1) {
-    store.bans[existingIdx] = record;
-  } else {
-    store.bans.push(record);
-  }
-
-  store.events.push({
+  await bans.updateOne({ ip }, { $set: record }, { upsert: true });
+  await events.insertOne({
     id: crypto.randomUUID(),
     ip,
     type: options?.eventPath === "manual" ? "manual_ban" : "auto_ban",
@@ -169,17 +135,16 @@ export function banIp(
     timestamp: new Date().toISOString(),
   });
 
-  writeSecurity(store);
   return record;
 }
 
-export function unbanIp(ip: string): boolean {
-  const store = readSecurity();
-  const before = store.bans.length;
-  store.bans = store.bans.filter((b) => b.ip !== ip);
-  if (store.bans.length === before) return false;
+export async function unbanIp(ip: string): Promise<boolean> {
+  const bans = await bansCollection();
+  const events = await eventsCollection();
+  const res = await bans.deleteOne({ ip });
+  if (res.deletedCount === 0) return false;
   strikeMap.delete(ip);
-  store.events.push({
+  await events.insertOne({
     id: crypto.randomUUID(),
     ip,
     type: "unban",
@@ -188,26 +153,25 @@ export function unbanIp(ip: string): boolean {
     detail: "IP manually unbanned by host",
     timestamp: new Date().toISOString(),
   });
-  writeSecurity(store);
   return true;
 }
 
-export function recordStrike(
+export async function recordStrike(
   ip: string,
   type: SecurityEvent["type"],
   pathName: string,
   detail: string,
   weight = 1
-): { banned: boolean; strikes: number } {
+): Promise<{ banned: boolean; strikes: number }> {
   if (ip === "127.0.0.1" || ip === "::1") {
-    logSecurityEvent({ ip, type, severity: "medium", path: pathName, detail });
+    await logSecurityEvent({ ip, type, severity: "medium", path: pathName, detail });
     return { banned: false, strikes: 0 };
   }
 
   const next = (strikeMap.get(ip) ?? 0) + weight;
   strikeMap.set(ip, next);
 
-  logSecurityEvent({
+  await logSecurityEvent({
     ip,
     type,
     severity: next >= AUTO_BAN_STRIKE_THRESHOLD ? "critical" : weight >= 3 ? "high" : "medium",
@@ -216,7 +180,7 @@ export function recordStrike(
   });
 
   if (next >= AUTO_BAN_STRIKE_THRESHOLD) {
-    banIp(ip, `Auto-banned after repeated security violations: ${detail}`, {
+    await banIp(ip, `Auto-banned after repeated security violations: ${detail}`, {
       permanent: true,
       eventPath: pathName,
     });
@@ -246,15 +210,15 @@ export function checkRateLimit(
   return { allowed: true, remaining: Math.max(0, maxRequests - history.length) };
 }
 
-export function inspectPayloadForAttack(
+export async function inspectPayloadForAttack(
   ip: string,
   pathName: string,
   rawPayload: string
-): { blocked: boolean; reason?: string } {
+): Promise<{ blocked: boolean; reason?: string }> {
   for (const rule of MALICIOUS_PAYLOAD_PATTERNS) {
     if (rule.regex.test(rawPayload)) {
       const reason = `Blocked ${rule.type.replace("_", " ")} attempt`;
-      recordStrike(ip, rule.type, pathName, reason, AUTO_BAN_STRIKE_THRESHOLD);
+      await recordStrike(ip, rule.type, pathName, reason, AUTO_BAN_STRIKE_THRESHOLD);
       return { blocked: true, reason };
     }
   }
@@ -265,12 +229,18 @@ export function isSuspiciousPath(pathname: string): boolean {
   return SUSPICIOUS_PATH_PATTERNS.some((re) => re.test(pathname));
 }
 
-export function getSecuritySnapshot() {
-  const store = readSecurity();
+export async function getSecuritySnapshot() {
+  const bans = await bansCollection();
+  const events = await eventsCollection();
+  const [banList, eventList, totalEventCount] = await Promise.all([
+    bans.find({}, NO_ID).sort({ bannedAt: -1 }).toArray(),
+    events.find({}, NO_ID).sort({ timestamp: -1 }).limit(100).toArray(),
+    events.countDocuments(),
+  ]);
   return {
-    bans: store.bans.sort((a, b) => b.bannedAt.localeCompare(a.bannedAt)),
-    events: [...store.events].reverse().slice(0, 100),
-    activeBanCount: store.bans.length,
-    totalEventCount: store.events.length,
+    bans: banList,
+    events: eventList,
+    activeBanCount: banList.length,
+    totalEventCount,
   };
 }

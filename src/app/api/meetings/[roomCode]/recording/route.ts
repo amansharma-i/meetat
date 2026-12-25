@@ -20,7 +20,7 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "recording",
     maxRequests: 20,
     windowMs: 60_000,
@@ -53,7 +53,7 @@ export async function POST(
   try {
     if (body.action === "stop" && body.egressId) {
       await egress.stopEgress(body.egressId);
-      db.updateRecordingByEgressId(body.egressId, { status: "ready" });
+      await db.updateRecordingByEgressId(body.egressId, { status: "ready" });
       return NextResponse.json({ ok: true, recording: false });
     }
 
@@ -94,7 +94,7 @@ export async function POST(
       layout: "grid",
     });
 
-    db.createRecording({
+    await db.createRecording({
       roomCode: clean,
       hostId: user.id,
       title: `Recording · ${clean}`,

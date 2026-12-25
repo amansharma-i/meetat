@@ -9,7 +9,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return NextResponse.json({ logs: db.listActivityByUser(user.id) });
+  return NextResponse.json({ logs: await db.listActivityByUser(user.id) });
 }
 
 export async function DELETE() {
@@ -17,6 +17,6 @@ export async function DELETE() {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  db.clearActivity(user.id);
+  await db.clearActivity(user.id);
   return NextResponse.json({ ok: true });
 }

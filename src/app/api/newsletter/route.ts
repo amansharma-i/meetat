@@ -1,41 +1,24 @@
-import fs from "fs";
-import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { guardApiRequest } from "@/lib/security/guard";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { sendNewsletterConfirmationEmail } from "@/lib/auth/email";
+import { getDb } from "@/lib/mongodb";
 
 export const runtime = "nodejs";
-
-const DATA_DIR = path.join(process.cwd(), ".meetat-data");
-const NEWSLETTER_FILE = path.join(DATA_DIR, "newsletter.json");
 
 type Subscriber = {
   email: string;
   subscribedAt: string;
 };
 
-function readSubscribers(): Subscriber[] {
-  try {
-    if (!fs.existsSync(NEWSLETTER_FILE)) return [];
-    return JSON.parse(fs.readFileSync(NEWSLETTER_FILE, "utf8")) as Subscriber[];
-  } catch {
-    return [];
-  }
-}
-
-function writeSubscribers(list: Subscriber[]) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmp = `${NEWSLETTER_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(list, null, 2), "utf8");
-  fs.renameSync(tmp, NEWSLETTER_FILE);
+async function subscribersCollection() {
+  const db = await getDb();
+  return db.collection<Subscriber>("newsletterSubscribers");
 }
 
 export async function POST(request: NextRequest) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "newsletter",
     maxRequests: 10,
     windowMs: 60_000,
@@ -65,11 +48,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const list = readSubscribers();
-    const exists = list.some((s) => s.email === email);
+    const subscribers = await subscribersCollection();
+    const existing = await subscribers.findOne({ email });
+    const exists = Boolean(existing);
     if (!exists) {
-      list.push({ email, subscribedAt: new Date().toISOString() });
-      writeSubscribers(list);
+      await subscribers.updateOne(
+        { email },
+        { $setOnInsert: { email, subscribedAt: new Date().toISOString() } },
+        { upsert: true }
+      );
     }
 
     let emailSent = false;

@@ -18,7 +18,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const valid = db.consumeMatchingToken(email, "email_otp", hashToken(code));
+    const valid = await db.consumeMatchingToken(email, "email_otp", hashToken(code));
     if (!valid) {
       return NextResponse.json(
         { error: "That code is invalid or expired." },
@@ -26,12 +26,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const user = db.findUserByEmail(email);
+    const user = await db.findUserByEmail(email);
     if (!user) {
       return NextResponse.json({ error: "Account not found." }, { status: 404 });
     }
 
-    const updated = db.updateUser(user.id, {
+    const updated = await db.updateUser(user.id, {
       emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
     });
 

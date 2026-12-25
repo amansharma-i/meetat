@@ -18,12 +18,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
     }
 
-    const user = db.findUserByEmail(email);
+    const user = await db.findUserByEmail(email);
     let devNotice: string | undefined;
 
     if (user) {
       const code = generateOtpCode(6);
-      db.createToken({
+      await db.createToken({
         email,
         purpose: "email_otp",
         codeHash: hashToken(code),

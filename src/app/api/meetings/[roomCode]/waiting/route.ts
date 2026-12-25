@@ -18,7 +18,7 @@ export async function GET(
   // Guest polling their own entry status by ?entryId=...
   const entryId = request.nextUrl.searchParams.get("entryId");
   if (entryId) {
-    const entry = db.findWaitingEntry(entryId);
+    const entry = await db.findWaitingEntry(entryId);
     if (!entry || entry.roomCode !== clean) {
       return NextResponse.json({ error: "Entry not found." }, { status: 404 });
     }
@@ -29,12 +29,12 @@ export async function GET(
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
   if (meeting && meeting.hostId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const entries = db.listWaitingEntries(clean).filter((e) => e.status === "waiting");
+  const entries = (await db.listWaitingEntries(clean)).filter((e) => e.status === "waiting");
   return NextResponse.json({ entries });
 }
 
@@ -43,7 +43,7 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "waiting-room",
     maxRequests: 25,
     windowMs: 60_000,
@@ -56,7 +56,7 @@ export async function POST(
   const name = (body.name ?? "").trim().slice(0, 64) || "Guest";
   const id = body.entryId?.trim() || crypto.randomUUID();
 
-  const entry = db.upsertWaitingEntry(clean, id, name);
+  const entry = await db.upsertWaitingEntry(clean, id, name);
   return NextResponse.json({ entry });
 }
 
@@ -72,7 +72,7 @@ export async function PATCH(
 
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
   if (meeting && meeting.hostId !== user.id) {
     return NextResponse.json({ error: "Only the host can admit guests." }, { status: 403 });
   }
@@ -86,7 +86,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
 
-  const updated = db.setWaitingStatus(clean, body.entryId, body.status);
+  const updated = await db.setWaitingStatus(clean, body.entryId, body.status);
   if (!updated) {
     return NextResponse.json({ error: "Waiting entry not found." }, { status: 404 });
   }

@@ -16,14 +16,14 @@ export async function POST(request: NextRequest) {
   const challenge = bufferToBase64Url(crypto.randomBytes(32));
   const rpId = getRpIdFromRequest(request.headers.get("host"));
 
-  db.createToken({
+  await db.createToken({
     email: user.email,
     purpose: "passkey_register",
     codeHash: hashToken(challenge),
     expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
   });
 
-  const existing = db.listPasskeysByUser(user.id).map((p) => ({
+  const existing = (await db.listPasskeysByUser(user.id)).map((p) => ({
     id: p.credentialId,
     type: "public-key" as const,
   }));

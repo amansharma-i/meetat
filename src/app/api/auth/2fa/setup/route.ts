@@ -12,7 +12,7 @@ export async function POST() {
   }
 
   const secret = generateTotpSecret(20);
-  db.updateUser(user.id, { twoFactorSecret: secret });
+  await db.updateUser(user.id, { twoFactorSecret: secret });
 
   return NextResponse.json({
     secret,

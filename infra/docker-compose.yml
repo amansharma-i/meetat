@@ -1,4 +1,4 @@
-# Self-hosted multi-node LiveKit + Redis + PostgreSQL + TURN stack for MeetAt
+# Self-hosted multi-node LiveKit + MongoDB + Redis + TURN stack for MeetAt
 # Usage: docker compose -f infra/docker-compose.yml up -d
 
 services:
@@ -11,17 +11,17 @@ services:
     ports:
       - "6379:6379"
 
-  postgres:
-    image: postgres:16-alpine
+  mongodb:
+    image: mongo:7
     restart: unless-stopped
     environment:
-      POSTGRES_USER: meetat
-      POSTGRES_PASSWORD: change_me_strong_password
-      POSTGRES_DB: meetat
+      MONGO_INITDB_ROOT_USERNAME: meetat
+      MONGO_INITDB_ROOT_PASSWORD: change_me_strong_password
+      MONGO_INITDB_DATABASE: meetat
     volumes:
-      - pg_data:/var/lib/postgresql/data
+      - mongo_data:/data/db
     ports:
-      - "5432:5432"
+      - "27017:27017"
 
   livekit:
     image: livekit/livekit-server:latest
@@ -54,4 +54,4 @@ services:
 
 volumes:
   redis_data:
-  pg_data:
+  mongo_data:

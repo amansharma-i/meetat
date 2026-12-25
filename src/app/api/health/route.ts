@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
         process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY &&
           process.env.RECAPTCHA_SECRET_KEY
       ),
-      postgres: Boolean(process.env.DATABASE_URL),
+      mongodb: Boolean(process.env.MONGODB_URI),
     },
     ...(livekitReachable !== undefined
       ? { livekit: { reachable: livekitReachable, error: livekitError } }

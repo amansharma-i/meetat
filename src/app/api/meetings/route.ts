@@ -33,13 +33,13 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   return NextResponse.json({
-    meetings: db.listMeetingsByHostOrCoHost(user.id, user.email),
+    meetings: await db.listMeetingsByHostOrCoHost(user.id, user.email),
   });
 }
 
 export async function POST(request: NextRequest) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "meetings-create",
     maxRequests: 30,
     windowMs: 60_000,
@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
     }
 
     const code = sanitizeRoomCode(body.roomCode ?? "") || generateRoomCode();
-    const existing = db.findMeetingByRoomCode(code);
+    const existing = await db.findMeetingByRoomCode(code);
     const finalCode = existing ? generateRoomCode() : code;
 
     const recurrence: MeetingRecurrence = VALID_RECURRENCES.has(
@@ -99,7 +99,7 @@ export async function POST(request: NextRequest) {
     const inviteEmails = normalizeEmails(body.inviteEmails);
     const passcodeClean = body.passcode?.trim() || "";
 
-    const meeting = db.createMeeting({
+    const meeting = await db.createMeeting({
       roomCode: finalCode,
       title,
       description: body.description?.trim().slice(0, 600) || null,
@@ -121,7 +121,7 @@ export async function POST(request: NextRequest) {
       endedAt: null,
     });
 
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "meeting",
       action: "Meeting created",
@@ -131,7 +131,7 @@ export async function POST(request: NextRequest) {
       roomCode: meeting.roomCode,
     });
 
-    db.createNotification({
+    await db.createNotification({
       userId: user.id,
       type: "meeting",
       title: `Room ready: ${meeting.title}`,
@@ -154,9 +154,9 @@ export async function POST(request: NextRequest) {
 
     // Notify co-hosts (in-app if registered + email via Resend)
     for (const email of coHostEmails) {
-      const targetUser = db.findUserByEmail(email);
+      const targetUser = await db.findUserByEmail(email);
       if (targetUser) {
-        db.createNotification({
+        await db.createNotification({
           userId: targetUser.id,
           type: "cohost",
           title: `Co-host invite: ${meeting.title}`,

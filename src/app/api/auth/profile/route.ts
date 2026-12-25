@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 
 export async function PATCH(request: NextRequest) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "auth-profile",
     maxRequests: 20,
     windowMs: 60_000,
@@ -49,12 +49,12 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
-    const updated = db.updateUser(user.id, patch);
+    const updated = await db.updateUser(user.id, patch);
     if (!updated) {
       return NextResponse.json({ error: "Account not found." }, { status: 404 });
     }
 
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "auth",
       action: "Profile updated",

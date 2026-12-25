@@ -113,11 +113,11 @@ export async function GET(
 
     const typedProvider = provider as "google" | "github";
     let user =
-      db.findUserByProvider(typedProvider, providerAccountId) ||
-      db.findUserByEmail(email);
+      await db.findUserByProvider(typedProvider, providerAccountId) ||
+      await db.findUserByEmail(email);
 
     if (!user) {
-      user = db.createUser({
+      user = await db.createUser({
         email,
         name,
         passwordHash: null,
@@ -135,7 +135,7 @@ export async function GET(
       const nextProviders = hasLink
         ? user.providers
         : [...user.providers, { provider: typedProvider, providerAccountId }];
-      db.updateUser(user.id, {
+      await db.updateUser(user.id, {
         providers: nextProviders,
         emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
         // Always refresh social profile picture from Google/GitHub when available

@@ -10,7 +10,7 @@ export async function createSessionCookie(userId: string, userAgent?: string | n
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
 
-  db.createSession({
+  await db.createSession({
     tokenHash,
     userId,
     expiresAt: expiresAt.toISOString(),
@@ -31,7 +31,7 @@ export async function clearSessionCookie() {
   const cookieStore = await cookies();
   const raw = cookieStore.get(SESSION_COOKIE)?.value;
   if (raw) {
-    db.deleteSessionByTokenHash(hashToken(raw));
+    await db.deleteSessionByTokenHash(hashToken(raw));
   }
   cookieStore.delete(SESSION_COOKIE);
 }
@@ -40,9 +40,9 @@ export async function getCurrentUserRecord(): Promise<UserRecord | null> {
   const cookieStore = await cookies();
   const raw = cookieStore.get(SESSION_COOKIE)?.value;
   if (!raw) return null;
-  const session = db.findSessionByTokenHash(hashToken(raw));
+  const session = await db.findSessionByTokenHash(hashToken(raw));
   if (!session) return null;
-  return db.findUserById(session.userId) ?? null;
+  return await db.findUserById(session.userId) ?? null;
 }
 
 export async function getCurrentUser() {

@@ -53,7 +53,7 @@ export async function POST(
   context: { params: Promise<{ roomCode: string }> }
 ) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "ai-summary",
     maxRequests: 15,
     windowMs: 60_000,
@@ -147,7 +147,7 @@ export async function POST(
     const user = await getCurrentUserRecord();
     let savedId: string | undefined;
     if (user) {
-      const saved = db.createSummary({
+      const saved = await db.createSummary({
         hostId: user.id,
         roomCode: body.room || roomCode,
         title: `Summary · ${body.room || roomCode}`,
@@ -159,14 +159,14 @@ export async function POST(
         provider: result.provider,
       });
       savedId = saved.id;
-      db.logActivity({
+      await db.logActivity({
         userId: user.id,
         category: "summary",
         action: "AI summary generated",
         detail: `Summarized ${lines.length} transcript lines using ${result.provider}`,
         roomCode: body.room || roomCode,
       });
-      db.createNotification({
+      await db.createNotification({
         userId: user.id,
         type: "summary",
         title: `AI notes ready: ${body.room || roomCode}`,

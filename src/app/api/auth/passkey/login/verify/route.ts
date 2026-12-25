@@ -17,7 +17,7 @@ export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "passkey-login-verify",
     maxRequests: 15,
     windowMs: 60_000,
@@ -45,9 +45,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const passkey = db.findPasskeyByCredentialId(body.credentialId);
+    const passkey = await db.findPasskeyByCredentialId(body.credentialId);
     if (!passkey) {
-      recordStrike(
+      await recordStrike(
         getClientIp(request.headers),
         "brute_force",
         "/api/auth/passkey/login/verify",
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Passkey not recognized." }, { status: 401 });
     }
 
-    const user = db.findUserById(passkey.userId);
+    const user = await db.findUserById(passkey.userId);
     if (!user) {
       return NextResponse.json({ error: "Account not found." }, { status: 404 });
     }
@@ -74,8 +74,8 @@ export async function POST(request: NextRequest) {
 
     const challengeHash = hashToken(clientData.challenge);
     const challengeOk =
-      db.consumeMatchingToken(user.email, "passkey_login", challengeHash) ||
-      db.consumeMatchingToken("__discoverable__", "passkey_login", challengeHash);
+      await db.consumeMatchingToken(user.email, "passkey_login", challengeHash) ||
+      await db.consumeMatchingToken("__discoverable__", "passkey_login", challengeHash);
 
     if (!challengeOk) {
       return NextResponse.json(
@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (!sigOk) {
-      recordStrike(
+      await recordStrike(
         getClientIp(request.headers),
         "brute_force",
         "/api/auth/passkey/login/verify",
@@ -125,10 +125,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    db.updatePasskeyCounter(passkey.id, authCheck.counter);
+    await db.updatePasskeyCounter(passkey.id, authCheck.counter);
     await createSessionCookie(user.id, request.headers.get("user-agent"));
 
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "auth",
       action: "Signed in with passkey",

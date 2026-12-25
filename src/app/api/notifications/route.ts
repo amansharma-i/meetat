@@ -9,7 +9,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const notifications = db.listNotificationsByUser(user.id);
+  const notifications = await db.listNotificationsByUser(user.id);
   const unreadCount = notifications.filter((n) => !n.read).length;
   return NextResponse.json({ notifications, unreadCount });
 }
@@ -26,19 +26,19 @@ export async function POST(request: NextRequest) {
   };
 
   if (body.action === "read_one" && body.id) {
-    db.markNotificationsRead(user.id, body.id);
+    await db.markNotificationsRead(user.id, body.id);
     return NextResponse.json({ ok: true });
   }
   if (body.action === "read_all") {
-    db.markNotificationsRead(user.id);
+    await db.markNotificationsRead(user.id);
     return NextResponse.json({ ok: true });
   }
   if (body.action === "clear") {
-    db.clearNotifications(user.id);
+    await db.clearNotifications(user.id);
     return NextResponse.json({ ok: true });
   }
   if (body.action === "test") {
-    const n = db.createNotification({
+    const n = await db.createNotification({
       userId: user.id,
       type: "system",
       title: "Notifications are active",

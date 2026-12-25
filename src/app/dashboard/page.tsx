@@ -14,11 +14,11 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const meetings = db.listMeetingsByHostOrCoHost(user.id, user.email);
-  const recordings = db.listRecordingsByHost(user.id);
-  const summaries = db.listSummariesByHost(user.id);
-  const notifications = db.listNotificationsByUser(user.id);
-  const activityLogs = db.listActivityByUser(user.id);
+  const meetings = await db.listMeetingsByHostOrCoHost(user.id, user.email);
+  const recordings = await db.listRecordingsByHost(user.id);
+  const summaries = await db.listSummariesByHost(user.id);
+  const notifications = await db.listNotificationsByUser(user.id);
+  const activityLogs = await db.listActivityByUser(user.id);
 
   return (
     <DashboardClient

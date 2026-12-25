@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  db.updateUser(user.id, {
+  await db.updateUser(user.id, {
     twoFactorEnabled: false,
     twoFactorSecret: null,
     recoveryCodeHashes: [],

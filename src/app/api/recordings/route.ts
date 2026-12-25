@@ -9,7 +9,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return NextResponse.json({ recordings: db.listRecordingsByHost(user.id) });
+  return NextResponse.json({ recordings: await db.listRecordingsByHost(user.id) });
 }
 
 export async function DELETE(request: NextRequest) {
@@ -21,6 +21,6 @@ export async function DELETE(request: NextRequest) {
   if (!id) {
     return NextResponse.json({ error: "Recording id required." }, { status: 400 });
   }
-  db.deleteRecording(id, user.id);
+  await db.deleteRecording(id, user.id);
   return NextResponse.json({ ok: true });
 }

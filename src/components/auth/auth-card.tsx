@@ -38,6 +38,8 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
 export function OAuthButtons() {
   return (
     <div className="grid grid-cols-2 gap-2.5">
+      {/* OAuth initiation must be a full-page navigation to the API route. */}
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a
         href="/api/auth/oauth/google"
         className="glass-control inline-flex h-10 items-center justify-center gap-2 rounded-[9px] text-[13px] font-medium text-studio-text"
@@ -50,6 +52,7 @@ export function OAuthButtons() {
         </svg>
         Google
       </a>
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a
         href="/api/auth/oauth/github"
         className="glass-control inline-flex h-10 items-center justify-center gap-2 rounded-[9px] text-[13px] font-medium text-studio-text"

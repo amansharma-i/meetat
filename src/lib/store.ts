@@ -1,6 +1,6 @@
-import fs from "fs";
-import path from "path";
 import crypto from "crypto";
+import { getDb } from "@/lib/mongodb";
+import type { Collection, Document, Filter, UpdateFilter } from "mongodb";
 
 export type UserRole = "user" | "admin";
 
@@ -147,71 +147,10 @@ export type ActivityLogRecord = {
   createdAt: string;
 };
 
-type StoreData = {
-  users: UserRecord[];
-  passkeys: PasskeyCredentialRecord[];
-  sessions: SessionRecord[];
-  tokens: VerificationTokenRecord[];
-  meetings: MeetingRecord[];
-  waitingRoom: WaitingEntry[];
-  recordings: RecordingRecord[];
-  summaries: SummaryRecord[];
-  notifications: NotificationRecord[];
-  activityLogs: ActivityLogRecord[];
-};
+const NO_ID = { projection: { _id: 0 } } as const;
 
-const DATA_DIR = path.join(process.cwd(), ".meetat-data");
-const STORE_FILE = path.join(DATA_DIR, "store.json");
-
-const EMPTY_STORE: StoreData = {
-  users: [],
-  passkeys: [],
-  sessions: [],
-  tokens: [],
-  meetings: [],
-  waitingRoom: [],
-  recordings: [],
-  summaries: [],
-  notifications: [],
-  activityLogs: [],
-};
-
-function readStore(): StoreData {
-  try {
-    if (!fs.existsSync(STORE_FILE)) {
-      return { ...EMPTY_STORE };
-    }
-    const raw = fs.readFileSync(STORE_FILE, "utf8");
-    const parsed = JSON.parse(raw) as Partial<StoreData>;
-    return {
-      users: parsed.users ?? [],
-      passkeys: parsed.passkeys ?? [],
-      sessions: parsed.sessions ?? [],
-      tokens: parsed.tokens ?? [],
-      meetings: parsed.meetings ?? [],
-      waitingRoom: parsed.waitingRoom ?? [],
-      recordings: parsed.recordings ?? [],
-      summaries: parsed.summaries ?? [],
-      notifications: parsed.notifications ?? [],
-      activityLogs: parsed.activityLogs ?? [],
-    };
-  } catch {
-    return { ...EMPTY_STORE };
-  }
-}
-
-function writeStore(data: StoreData): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const trimmed: StoreData = {
-    ...data,
-    notifications: data.notifications.slice(-400),
-    activityLogs: data.activityLogs.slice(-600),
-  };
-  const tmp = `${STORE_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), "utf8");
-  fs.renameSync(tmp, STORE_FILE);
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export function newId(): string {
@@ -233,35 +172,47 @@ export function getPublicUser(user: UserRecord) {
   };
 }
 
+async function col<T extends Document = Document>(name: string): Promise<Collection<T>> {
+  const db = await getDb();
+  return db.collection<T>(name);
+}
+
 export const db = {
-  findUserByEmail(email: string): UserRecord | undefined {
+  async findUserByEmail(email: string): Promise<UserRecord | undefined> {
     const clean = email.trim().toLowerCase();
-    return readStore().users.find((u) => u.email === clean);
+    const users = await col<UserRecord>("users");
+    return (await users.findOne({ email: clean }, NO_ID)) ?? undefined;
   },
 
-  findUserById(id: string): UserRecord | undefined {
-    return readStore().users.find((u) => u.id === id);
+  async findUserById(id: string): Promise<UserRecord | undefined> {
+    const users = await col<UserRecord>("users");
+    return (await users.findOne({ id }, NO_ID)) ?? undefined;
   },
 
-  findUserByProvider(
+  async findUserByProvider(
     provider: "google" | "github",
     providerAccountId: string
-  ): UserRecord | undefined {
-    return readStore().users.find((u) =>
-      u.providers.some(
-        (p) => p.provider === provider && p.providerAccountId === providerAccountId
-      )
+  ): Promise<UserRecord | undefined> {
+    const users = await col<UserRecord>("users");
+    return (
+      (await users.findOne(
+        { providers: { $elemMatch: { provider, providerAccountId } } },
+        NO_ID
+      )) ?? undefined
     );
   },
 
-  createUser(input: Omit<UserRecord, "id" | "createdAt" | "updatedAt">): UserRecord {
-    const store = readStore();
+  async createUser(
+    input: Omit<UserRecord, "id" | "createdAt" | "updatedAt">
+  ): Promise<UserRecord> {
+    const users = await col<UserRecord>("users");
     const now = new Date().toISOString();
     const cleanEmail = input.email.trim().toLowerCase();
     const envAdmin = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+    const userCount = await users.countDocuments();
     const computedRole: UserRole =
       input.role ??
-      ((envAdmin && cleanEmail === envAdmin) || (!envAdmin && store.users.length === 0)
+      ((envAdmin && cleanEmail === envAdmin) || (!envAdmin && userCount === 0)
         ? "admin"
         : "user");
 
@@ -273,83 +224,85 @@ export const db = {
       createdAt: now,
       updatedAt: now,
     };
-    store.users.push(user);
-    writeStore(store);
+    await users.insertOne({ ...user });
     return user;
   },
 
-  updateUser(id: string, patch: Partial<UserRecord>): UserRecord | null {
-    const store = readStore();
-    const idx = store.users.findIndex((u) => u.id === id);
-    if (idx === -1) return null;
-    store.users[idx] = {
-      ...store.users[idx],
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    writeStore(store);
-    return store.users[idx];
+  async updateUser(
+    id: string,
+    patch: Partial<UserRecord>
+  ): Promise<UserRecord | null> {
+    const users = await col<UserRecord>("users");
+    const updated = await users.findOneAndUpdate(
+      { id },
+      { $set: { ...patch, updatedAt: new Date().toISOString() } },
+      { returnDocument: "after", projection: { _id: 0 } }
+    );
+    return updated ?? null;
   },
 
   // Passkeys (WebAuthn)
-  listPasskeysByUser(userId: string): PasskeyCredentialRecord[] {
-    return readStore()
-      .passkeys.filter((p) => p.userId === userId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listPasskeysByUser(userId: string): Promise<PasskeyCredentialRecord[]> {
+    const passkeys = await col<PasskeyCredentialRecord>("passkeys");
+    return passkeys
+      .find({ userId }, NO_ID)
+      .sort({ createdAt: -1 })
+      .toArray();
   },
 
-  findPasskeyByCredentialId(credentialId: string): PasskeyCredentialRecord | undefined {
-    return readStore().passkeys.find((p) => p.credentialId === credentialId);
+  async findPasskeyByCredentialId(
+    credentialId: string
+  ): Promise<PasskeyCredentialRecord | undefined> {
+    const passkeys = await col<PasskeyCredentialRecord>("passkeys");
+    return (await passkeys.findOne({ credentialId }, NO_ID)) ?? undefined;
   },
 
-  createPasskey(
+  async createPasskey(
     input: Omit<PasskeyCredentialRecord, "id" | "createdAt" | "lastUsedAt">
-  ): PasskeyCredentialRecord {
-    const store = readStore();
+  ): Promise<PasskeyCredentialRecord> {
+    const passkeys = await col<PasskeyCredentialRecord>("passkeys");
     const rec: PasskeyCredentialRecord = {
       ...input,
       id: newId(),
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
     };
-    store.passkeys.push(rec);
-    writeStore(store);
+    await passkeys.insertOne({ ...rec });
     return rec;
   },
 
-  updatePasskeyCounter(id: string, counter: number): void {
-    const store = readStore();
-    const idx = store.passkeys.findIndex((p) => p.id === id);
-    if (idx === -1) return;
-    store.passkeys[idx].counter = counter;
-    store.passkeys[idx].lastUsedAt = new Date().toISOString();
-    writeStore(store);
+  async updatePasskeyCounter(id: string, counter: number): Promise<void> {
+    const passkeys = await col<PasskeyCredentialRecord>("passkeys");
+    await passkeys.updateOne(
+      { id },
+      { $set: { counter, lastUsedAt: new Date().toISOString() } }
+    );
   },
 
-  deletePasskey(id: string, userId: string): boolean {
-    const store = readStore();
-    const before = store.passkeys.length;
-    store.passkeys = store.passkeys.filter((p) => !(p.id === id && p.userId === userId));
-    if (store.passkeys.length === before) return false;
-    writeStore(store);
-    return true;
+  async deletePasskey(id: string, userId: string): Promise<boolean> {
+    const passkeys = await col<PasskeyCredentialRecord>("passkeys");
+    const res = await passkeys.deleteOne({ id, userId });
+    return res.deletedCount > 0;
   },
 
-  createSession(input: Omit<SessionRecord, "id" | "createdAt">): SessionRecord {
-    const store = readStore();
+  async createSession(
+    input: Omit<SessionRecord, "id" | "createdAt">
+  ): Promise<SessionRecord> {
+    const sessions = await col<SessionRecord>("sessions");
     const session: SessionRecord = {
       ...input,
       id: newId(),
       createdAt: new Date().toISOString(),
     };
-    store.sessions.push(session);
-    writeStore(store);
+    await sessions.insertOne({ ...session });
     return session;
   },
 
-  findSessionByTokenHash(tokenHash: string): SessionRecord | undefined {
-    const store = readStore();
-    const session = store.sessions.find((s) => s.tokenHash === tokenHash);
+  async findSessionByTokenHash(
+    tokenHash: string
+  ): Promise<SessionRecord | undefined> {
+    const sessions = await col<SessionRecord>("sessions");
+    const session = await sessions.findOne({ tokenHash }, NO_ID);
     if (!session) return undefined;
     if (new Date(session.expiresAt).getTime() < Date.now()) {
       return undefined;
@@ -357,19 +310,19 @@ export const db = {
     return session;
   },
 
-  deleteSessionByTokenHash(tokenHash: string): void {
-    const store = readStore();
-    store.sessions = store.sessions.filter((s) => s.tokenHash !== tokenHash);
-    writeStore(store);
+  async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
+    const sessions = await col<SessionRecord>("sessions");
+    await sessions.deleteOne({ tokenHash });
   },
 
-  createToken(
+  async createToken(
     input: Omit<VerificationTokenRecord, "id" | "createdAt" | "consumed">
-  ): VerificationTokenRecord {
-    const store = readStore();
+  ): Promise<VerificationTokenRecord> {
+    const tokens = await col<VerificationTokenRecord>("tokens");
     const email = input.email.trim().toLowerCase();
-    store.tokens = store.tokens.map((t) =>
-      t.email === email && t.purpose === input.purpose ? { ...t, consumed: true } : t
+    await tokens.updateMany(
+      { email, purpose: input.purpose, consumed: false },
+      { $set: { consumed: true } }
     );
     const rec: VerificationTokenRecord = {
       ...input,
@@ -378,59 +331,74 @@ export const db = {
       consumed: false,
       createdAt: new Date().toISOString(),
     };
-    store.tokens.push(rec);
-    writeStore(store);
+    await tokens.insertOne({ ...rec });
     return rec;
   },
 
-  consumeMatchingToken(
+  async consumeMatchingToken(
     email: string,
     purpose: TokenPurpose,
     codeHash: string
-  ): boolean {
-    const store = readStore();
+  ): Promise<boolean> {
+    const tokens = await col<VerificationTokenRecord>("tokens");
     const clean = email.trim().toLowerCase();
-    const now = Date.now();
-    const idx = store.tokens.findIndex(
-      (t) =>
-        t.email === clean &&
-        t.purpose === purpose &&
-        !t.consumed &&
-        t.codeHash === codeHash &&
-        new Date(t.expiresAt).getTime() > now
-    );
-    if (idx === -1) return false;
-    store.tokens[idx].consumed = true;
-    writeStore(store);
-    return true;
+    const now = new Date().toISOString();
+    const filter: Filter<VerificationTokenRecord> = {
+      email: clean,
+      purpose,
+      consumed: false,
+      codeHash,
+      expiresAt: { $gt: now },
+    };
+    const update: UpdateFilter<VerificationTokenRecord> = {
+      $set: { consumed: true },
+    };
+    const res = await tokens.updateOne(filter, update);
+    return res.modifiedCount > 0;
   },
 
   // Meetings
-  listMeetingsByHostOrCoHost(userId: string, email: string): MeetingRecord[] {
+  async listMeetingsByHostOrCoHost(
+    userId: string,
+    email: string
+  ): Promise<MeetingRecord[]> {
+    const meetings = await col<MeetingRecord>("meetings");
     const cleanEmail = email.trim().toLowerCase();
-    return readStore()
-      .meetings.filter(
-        (m) =>
-          m.hostId === userId ||
-          (m.coHostEmails ?? []).some((c) => c.toLowerCase() === cleanEmail)
+    return meetings
+      .find(
+        {
+          $or: [
+            { hostId: userId },
+            {
+              coHostEmails: {
+                $regex: `^${escapeRegex(cleanEmail)}$`,
+                $options: "i",
+              },
+            },
+          ],
+        },
+        NO_ID
       )
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort({ createdAt: -1 })
+      .toArray();
   },
 
-  listMeetingsByHost(hostId: string): MeetingRecord[] {
-    return readStore()
-      .meetings.filter((m) => m.hostId === hostId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listMeetingsByHost(hostId: string): Promise<MeetingRecord[]> {
+    const meetings = await col<MeetingRecord>("meetings");
+    return meetings.find({ hostId }, NO_ID).sort({ createdAt: -1 }).toArray();
   },
 
-  findMeetingByRoomCode(roomCode: string): MeetingRecord | undefined {
-    return readStore().meetings.find((m) => m.roomCode === roomCode);
+  async findMeetingByRoomCode(
+    roomCode: string
+  ): Promise<MeetingRecord | undefined> {
+    const meetings = await col<MeetingRecord>("meetings");
+    return (await meetings.findOne({ roomCode }, NO_ID)) ?? undefined;
   },
 
-  createMeeting(
+  async createMeeting(
     input: Omit<MeetingRecord, "id" | "createdAt" | "updatedAt">
-  ): MeetingRecord {
-    const store = readStore();
+  ): Promise<MeetingRecord> {
+    const meetings = await col<MeetingRecord>("meetings");
     const now = new Date().toISOString();
     const rec: MeetingRecord = {
       ...input,
@@ -438,41 +406,42 @@ export const db = {
       createdAt: now,
       updatedAt: now,
     };
-    store.meetings.push(rec);
-    writeStore(store);
+    await meetings.insertOne({ ...rec });
     return rec;
   },
 
-  updateMeeting(roomCode: string, patch: Partial<MeetingRecord>): MeetingRecord | null {
-    const store = readStore();
-    const idx = store.meetings.findIndex((m) => m.roomCode === roomCode);
-    if (idx === -1) return null;
-    store.meetings[idx] = {
-      ...store.meetings[idx],
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    writeStore(store);
-    return store.meetings[idx];
+  async updateMeeting(
+    roomCode: string,
+    patch: Partial<MeetingRecord>
+  ): Promise<MeetingRecord | null> {
+    const meetings = await col<MeetingRecord>("meetings");
+    const updated = await meetings.findOneAndUpdate(
+      { roomCode },
+      { $set: { ...patch, updatedAt: new Date().toISOString() } },
+      { returnDocument: "after", projection: { _id: 0 } }
+    );
+    return updated ?? null;
   },
 
-  deleteMeeting(id: string, hostId: string): boolean {
-    const store = readStore();
-    const before = store.meetings.length;
-    store.meetings = store.meetings.filter((m) => !(m.id === id && m.hostId === hostId));
-    if (store.meetings.length === before) return false;
-    writeStore(store);
-    return true;
+  async deleteMeeting(id: string, hostId: string): Promise<boolean> {
+    const meetings = await col<MeetingRecord>("meetings");
+    const res = await meetings.deleteOne({ id, hostId });
+    return res.deletedCount > 0;
   },
 
   // Waiting room queue
-  listWaitingEntries(roomCode: string): WaitingEntry[] {
-    return readStore().waitingRoom.filter((w) => w.roomCode === roomCode);
+  async listWaitingEntries(roomCode: string): Promise<WaitingEntry[]> {
+    const waitingRoom = await col<WaitingEntry>("waitingRoom");
+    return waitingRoom.find({ roomCode }, NO_ID).sort({ requestedAt: 1 }).toArray();
   },
 
-  upsertWaitingEntry(roomCode: string, id: string, name: string): WaitingEntry {
-    const store = readStore();
-    const existing = store.waitingRoom.find((w) => w.id === id && w.roomCode === roomCode);
+  async upsertWaitingEntry(
+    roomCode: string,
+    id: string,
+    name: string
+  ): Promise<WaitingEntry> {
+    const waitingRoom = await col<WaitingEntry>("waitingRoom");
+    const existing = await waitingRoom.findOne({ id, roomCode }, NO_ID);
     if (existing) return existing;
     const entry: WaitingEntry = {
       id,
@@ -481,160 +450,157 @@ export const db = {
       status: "waiting",
       requestedAt: new Date().toISOString(),
     };
-    store.waitingRoom.push(entry);
-    writeStore(store);
+    await waitingRoom.insertOne({ ...entry });
     return entry;
   },
 
-  findWaitingEntry(id: string): WaitingEntry | undefined {
-    return readStore().waitingRoom.find((w) => w.id === id);
+  async findWaitingEntry(id: string): Promise<WaitingEntry | undefined> {
+    const waitingRoom = await col<WaitingEntry>("waitingRoom");
+    return (await waitingRoom.findOne({ id }, NO_ID)) ?? undefined;
   },
 
-  setWaitingStatus(
+  async setWaitingStatus(
     roomCode: string,
     id: string,
     status: "admitted" | "denied"
-  ): WaitingEntry | null {
-    const store = readStore();
-    const idx = store.waitingRoom.findIndex((w) => w.id === id && w.roomCode === roomCode);
-    if (idx === -1) return null;
-    store.waitingRoom[idx].status = status;
-    writeStore(store);
-    return store.waitingRoom[idx];
+  ): Promise<WaitingEntry | null> {
+    const waitingRoom = await col<WaitingEntry>("waitingRoom");
+    const updated = await waitingRoom.findOneAndUpdate(
+      { id, roomCode },
+      { $set: { status } },
+      { returnDocument: "after", projection: { _id: 0 } }
+    );
+    return updated ?? null;
   },
 
   // Recordings
-  listRecordingsByHost(hostId: string): RecordingRecord[] {
-    return readStore()
-      .recordings.filter((r) => r.hostId === hostId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listRecordingsByHost(hostId: string): Promise<RecordingRecord[]> {
+    const recordings = await col<RecordingRecord>("recordings");
+    return recordings
+      .find({ hostId }, NO_ID)
+      .sort({ createdAt: -1 })
+      .toArray();
   },
 
-  createRecording(input: Omit<RecordingRecord, "id" | "createdAt">): RecordingRecord {
-    const store = readStore();
+  async createRecording(
+    input: Omit<RecordingRecord, "id" | "createdAt">
+  ): Promise<RecordingRecord> {
+    const recordings = await col<RecordingRecord>("recordings");
     const rec: RecordingRecord = {
       ...input,
       id: newId(),
       createdAt: new Date().toISOString(),
     };
-    store.recordings.push(rec);
-    writeStore(store);
+    await recordings.insertOne({ ...rec });
     return rec;
   },
 
-  updateRecordingByEgressId(
+  async updateRecordingByEgressId(
     egressId: string,
     patch: Partial<RecordingRecord>
-  ): RecordingRecord | null {
-    const store = readStore();
-    const idx = store.recordings.findIndex((r) => r.egressId === egressId);
-    if (idx === -1) return null;
-    store.recordings[idx] = { ...store.recordings[idx], ...patch };
-    writeStore(store);
-    return store.recordings[idx];
+  ): Promise<RecordingRecord | null> {
+    const recordings = await col<RecordingRecord>("recordings");
+    const updated = await recordings.findOneAndUpdate(
+      { egressId },
+      { $set: patch },
+      { returnDocument: "after", projection: { _id: 0 } }
+    );
+    return updated ?? null;
   },
 
-  deleteRecording(id: string, hostId: string): boolean {
-    const store = readStore();
-    const before = store.recordings.length;
-    store.recordings = store.recordings.filter(
-      (r) => !(r.id === id && r.hostId === hostId)
-    );
-    if (store.recordings.length === before) return false;
-    writeStore(store);
-    return true;
+  async deleteRecording(id: string, hostId: string): Promise<boolean> {
+    const recordings = await col<RecordingRecord>("recordings");
+    const res = await recordings.deleteOne({ id, hostId });
+    return res.deletedCount > 0;
   },
 
   // AI Summaries & Transcripts
-  listSummariesByHost(hostId: string): SummaryRecord[] {
-    return readStore()
-      .summaries.filter((s) => s.hostId === hostId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listSummariesByHost(hostId: string): Promise<SummaryRecord[]> {
+    const summaries = await col<SummaryRecord>("summaries");
+    return summaries.find({ hostId }, NO_ID).sort({ createdAt: -1 }).toArray();
   },
 
-  createSummary(input: Omit<SummaryRecord, "id" | "createdAt">): SummaryRecord {
-    const store = readStore();
+  async createSummary(
+    input: Omit<SummaryRecord, "id" | "createdAt">
+  ): Promise<SummaryRecord> {
+    const summaries = await col<SummaryRecord>("summaries");
     const rec: SummaryRecord = {
       ...input,
       id: newId(),
       createdAt: new Date().toISOString(),
     };
-    store.summaries.push(rec);
-    writeStore(store);
+    await summaries.insertOne({ ...rec });
     return rec;
   },
 
-  deleteSummary(id: string, hostId: string): boolean {
-    const store = readStore();
-    const before = store.summaries.length;
-    store.summaries = store.summaries.filter(
-      (s) => !(s.id === id && s.hostId === hostId)
-    );
-    if (store.summaries.length === before) return false;
-    writeStore(store);
-    return true;
+  async deleteSummary(id: string, hostId: string): Promise<boolean> {
+    const summaries = await col<SummaryRecord>("summaries");
+    const res = await summaries.deleteOne({ id, hostId });
+    return res.deletedCount > 0;
   },
 
   // Notifications
-  listNotificationsByUser(userId: string): NotificationRecord[] {
-    return readStore()
-      .notifications.filter((n) => n.userId === userId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 60);
+  async listNotificationsByUser(userId: string): Promise<NotificationRecord[]> {
+    const notifications = await col<NotificationRecord>("notifications");
+    return notifications
+      .find({ userId }, NO_ID)
+      .sort({ createdAt: -1 })
+      .limit(60)
+      .toArray();
   },
 
-  createNotification(
+  async createNotification(
     input: Omit<NotificationRecord, "id" | "createdAt" | "read">
-  ): NotificationRecord {
-    const store = readStore();
+  ): Promise<NotificationRecord> {
+    const notifications = await col<NotificationRecord>("notifications");
     const rec: NotificationRecord = {
       ...input,
       id: newId(),
       read: false,
       createdAt: new Date().toISOString(),
     };
-    store.notifications.push(rec);
-    writeStore(store);
+    await notifications.insertOne({ ...rec });
     return rec;
   },
 
-  markNotificationsRead(userId: string, id?: string): void {
-    const store = readStore();
-    store.notifications = store.notifications.map((n) =>
-      n.userId === userId && (!id || n.id === id) ? { ...n, read: true } : n
-    );
-    writeStore(store);
+  async markNotificationsRead(userId: string, id?: string): Promise<void> {
+    const notifications = await col<NotificationRecord>("notifications");
+    const filter: Filter<NotificationRecord> = id
+      ? { userId, id }
+      : { userId, read: false };
+    await notifications.updateMany(filter, { $set: { read: true } });
   },
 
-  clearNotifications(userId: string): void {
-    const store = readStore();
-    store.notifications = store.notifications.filter((n) => n.userId !== userId);
-    writeStore(store);
+  async clearNotifications(userId: string): Promise<void> {
+    const notifications = await col<NotificationRecord>("notifications");
+    await notifications.deleteMany({ userId });
   },
 
   // Activity logs
-  listActivityByUser(userId: string): ActivityLogRecord[] {
-    return readStore()
-      .activityLogs.filter((a) => a.userId === userId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 120);
+  async listActivityByUser(userId: string): Promise<ActivityLogRecord[]> {
+    const activityLogs = await col<ActivityLogRecord>("activityLogs");
+    return activityLogs
+      .find({ userId }, NO_ID)
+      .sort({ createdAt: -1 })
+      .limit(120)
+      .toArray();
   },
 
-  logActivity(input: Omit<ActivityLogRecord, "id" | "createdAt">): ActivityLogRecord {
-    const store = readStore();
+  async logActivity(
+    input: Omit<ActivityLogRecord, "id" | "createdAt">
+  ): Promise<ActivityLogRecord> {
+    const activityLogs = await col<ActivityLogRecord>("activityLogs");
     const rec: ActivityLogRecord = {
       ...input,
       id: newId(),
       createdAt: new Date().toISOString(),
     };
-    store.activityLogs.push(rec);
-    writeStore(store);
+    await activityLogs.insertOne({ ...rec });
     return rec;
   },
 
-  clearActivity(userId: string): void {
-    const store = readStore();
-    store.activityLogs = store.activityLogs.filter((a) => a.userId !== userId);
-    writeStore(store);
+  async clearActivity(userId: string): Promise<void> {
+    const activityLogs = await col<ActivityLogRecord>("activityLogs");
+    await activityLogs.deleteMany({ userId });
   },
 };

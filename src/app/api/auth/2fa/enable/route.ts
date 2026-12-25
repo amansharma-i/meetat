@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
   }
 
   const recoveryCodes = generateRecoveryCodes(8);
-  db.updateUser(user.id, {
+  await db.updateUser(user.id, {
     twoFactorEnabled: true,
     recoveryCodeHashes: recoveryCodes.map((c) => hashToken(c)),
   });

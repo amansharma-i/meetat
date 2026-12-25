@@ -22,7 +22,7 @@ export async function POST(
   context: { params: Promise<{ roomCode: string }> }
 ) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "host-control",
     maxRequests: 60,
     windowMs: 60_000,
@@ -37,7 +37,7 @@ export async function POST(
 
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
 
   const isHost = meeting ? meeting.hostId === user.id : true;
   const isCoHost = meeting
@@ -74,8 +74,8 @@ export async function POST(
   };
 
   if (body.action === "toggle_lock" && meeting) {
-    const updated = db.updateMeeting(clean, { locked: !meeting.locked });
-    db.logActivity({
+    const updated = await db.updateMeeting(clean, { locked: !meeting.locked });
+    await db.logActivity({
       userId: user.id,
       category: "security",
       action: updated?.locked ? "Room locked" : "Room unlocked",
@@ -86,8 +86,8 @@ export async function POST(
   }
 
   if (body.action === "toggle_lobby" && meeting) {
-    const updated = db.updateMeeting(clean, { waitingRoom: !meeting.waitingRoom });
-    db.logActivity({
+    const updated = await db.updateMeeting(clean, { waitingRoom: !meeting.waitingRoom });
+    await db.logActivity({
       userId: user.id,
       category: "security",
       action: "Waiting room toggled",
@@ -98,10 +98,10 @@ export async function POST(
   }
 
   if (body.action === "toggle_screen_lock" && meeting) {
-    const updated = db.updateMeeting(clean, {
+    const updated = await db.updateMeeting(clean, {
       screenShareLocked: !meeting.screenShareLocked,
     });
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "security",
       action: "Screen-share lock toggled",
@@ -123,9 +123,9 @@ export async function POST(
       return NextResponse.json({ error: "Enter a valid co-host email." }, { status: 400 });
     }
     const list = Array.from(new Set([...(meeting.coHostEmails ?? []), email]));
-    const updated = db.updateMeeting(clean, { coHostEmails: list });
+    const updated = await db.updateMeeting(clean, { coHostEmails: list });
 
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "cohost",
       action: "Co-host added",
@@ -133,7 +133,7 @@ export async function POST(
       roomCode: clean,
     });
 
-    const target = db.findUserByEmail(email);
+    const target = await db.findUserByEmail(email);
     const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
       /\/+$/,
       ""
@@ -143,7 +143,7 @@ export async function POST(
     }`;
 
     if (target) {
-      db.createNotification({
+      await db.createNotification({
         userId: target.id,
         type: "cohost",
         title: `You are now a co-host`,
@@ -175,8 +175,8 @@ export async function POST(
     }
     const email = (body.email ?? "").trim().toLowerCase();
     const list = (meeting.coHostEmails ?? []).filter((e) => e.toLowerCase() !== email);
-    const updated = db.updateMeeting(clean, { coHostEmails: list });
-    db.logActivity({
+    const updated = await db.updateMeeting(clean, { coHostEmails: list });
+    await db.logActivity({
       userId: user.id,
       category: "cohost",
       action: "Co-host removed",
@@ -200,8 +200,8 @@ export async function POST(
       if (targetName && b.name.toLowerCase() === targetName) return false;
       return true;
     });
-    const updated = db.updateMeeting(clean, { bannedEntries: nextBanned });
-    db.logActivity({
+    const updated = await db.updateMeeting(clean, { bannedEntries: nextBanned });
+    await db.logActivity({
       userId: user.id,
       category: "security",
       action: "Participant unbanned",
@@ -229,7 +229,7 @@ export async function POST(
             .map((t) => svc.mutePublishedTrack(clean, p.identity, t.sid, true))
         )
       );
-      db.logActivity({
+      await db.logActivity({
         userId: user.id,
         category: "meeting",
         action: "Muted all participants",
@@ -247,10 +247,10 @@ export async function POST(
         );
       }
       if (meeting) {
-        db.updateMeeting(clean, { endedAt: new Date().toISOString() });
+        await db.updateMeeting(clean, { endedAt: new Date().toISOString() });
       }
       await svc.deleteRoom(clean).catch(() => {});
-      db.logActivity({
+      await db.logActivity({
         userId: user.id,
         category: "meeting",
         action: "Ended meeting",
@@ -291,7 +291,7 @@ export async function POST(
       }
       if (meeting) {
         const existing = meeting.bannedEntries ?? [];
-        const updated = db.updateMeeting(clean, {
+        const updated = await db.updateMeeting(clean, {
           bannedEntries: [
             ...existing,
             {
@@ -303,7 +303,7 @@ export async function POST(
           ],
         });
         await svc.removeParticipant(clean, body.identity).catch(() => {});
-        db.logActivity({
+        await db.logActivity({
           userId: user.id,
           category: "security",
           action: "Participant banned",
@@ -331,7 +331,7 @@ export async function POST(
 
     if (body.action === "kick") {
       await svc.removeParticipant(clean, body.identity);
-      db.logActivity({
+      await db.logActivity({
         userId: user.id,
         category: "security",
         action: "Participant removed",

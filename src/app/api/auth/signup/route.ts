@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const existing = db.findUserByEmail(email);
+    const existing = await db.findUserByEmail(email);
     if (existing && existing.emailVerifiedAt) {
       return NextResponse.json(
         { error: "An account with this email already exists." },
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
 
     const passwordHash = hashPassword(password);
     if (!existing) {
-      db.createUser({
+      await db.createUser({
         name,
         email,
         passwordHash,
@@ -52,11 +52,11 @@ export async function POST(request: NextRequest) {
         recoveryCodeHashes: [],
       });
     } else {
-      db.updateUser(existing.id, { name, passwordHash });
+      await db.updateUser(existing.id, { name, passwordHash });
     }
 
     const code = generateOtpCode(6);
-    db.createToken({
+    await db.createToken({
       email,
       purpose: "email_otp",
       codeHash: hashToken(code),

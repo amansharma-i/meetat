@@ -20,7 +20,7 @@ export async function generateMetadata({
 }: RoomPageProps): Promise<Metadata> {
   const { slug } = await params;
   const clean = sanitizeRoomCode(slug) || "studio";
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
   return {
     title: meeting?.title || `Room ${clean}`,
     robots: {
@@ -37,7 +37,7 @@ export default async function RoomPage({
   const { slug } = await params;
   const query = await searchParams;
   const room = sanitizeRoomCode(slug) || "studio-room";
-  const meeting = db.findMeetingByRoomCode(room);
+  const meeting = await db.findMeetingByRoomCode(room);
   const currentUser = await getCurrentUserRecord();
 
   // Keep public URLs clean — never expose ?role=host in the address bar for scheduled rooms

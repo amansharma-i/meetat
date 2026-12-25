@@ -29,7 +29,7 @@ function readLiveKitConfig() {
 export async function POST(request: NextRequest) {
   try {
     const rawText = await request.text();
-    const blocked = guardApiRequest(request, {
+    const blocked = await guardApiRequest(request, {
       bucket: "livekit-token",
       maxRequests: 40,
       windowMs: 60_000,
@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
     // If joining a breakout sub-room, verify against the parent meeting policy
     const policyRoom =
       parentRoom && room.startsWith(`${parentRoom}-bo-`) ? parentRoom : room;
-    const meeting = db.findMeetingByRoomCode(policyRoom);
+    const meeting = await db.findMeetingByRoomCode(policyRoom);
     const isBreakout = policyRoom !== room;
 
     let effectiveRole: "host" | "cohost" | "participant" = "participant";
@@ -114,7 +114,7 @@ export async function POST(request: NextRequest) {
           );
         }
         if (hashToken(provided) !== meeting.passcodeHash) {
-          recordStrike(
+          await recordStrike(
             getClientIp(request.headers),
             "brute_force",
             "/api/livekit/token",
@@ -130,7 +130,7 @@ export async function POST(request: NextRequest) {
 
       if (meeting.waitingRoom && !isHost && !isCoHost && !isBreakout) {
         const entryId = (body.waitingEntryId ?? "").trim();
-        const entry = entryId ? db.findWaitingEntry(entryId) : undefined;
+        const entry = entryId ? await db.findWaitingEntry(entryId) : undefined;
         if (!entry || entry.roomCode !== policyRoom) {
           return NextResponse.json(
             {

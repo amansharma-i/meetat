@@ -9,7 +9,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return NextResponse.json({ summaries: db.listSummariesByHost(user.id) });
+  return NextResponse.json({ summaries: await db.listSummariesByHost(user.id) });
 }
 
 export async function DELETE(request: NextRequest) {
@@ -21,6 +21,6 @@ export async function DELETE(request: NextRequest) {
   if (!id) {
     return NextResponse.json({ error: "Summary id required." }, { status: 400 });
   }
-  db.deleteSummary(id, user.id);
+  await db.deleteSummary(id, user.id);
   return NextResponse.json({ ok: true });
 }

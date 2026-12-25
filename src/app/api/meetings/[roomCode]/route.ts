@@ -13,7 +13,7 @@ export async function GET(
 ) {
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
   if (!meeting) {
     return NextResponse.json({ meeting: null });
   }
@@ -42,7 +42,7 @@ export async function PATCH(
   context: { params: Promise<{ roomCode: string }> }
 ) {
   const rawText = await request.text();
-  const blocked = guardApiRequest(request, {
+  const blocked = await guardApiRequest(request, {
     bucket: "meetings-patch",
     maxRequests: 40,
     windowMs: 60_000,
@@ -57,7 +57,7 @@ export async function PATCH(
 
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
   if (!meeting) {
     return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
   }
@@ -121,9 +121,9 @@ export async function PATCH(
   }
   if (body.endedAt !== undefined) patch.endedAt = body.endedAt;
 
-  const updated = db.updateMeeting(clean, patch);
+  const updated = await db.updateMeeting(clean, patch);
 
-  db.logActivity({
+  await db.logActivity({
     userId: user.id,
     category: "meeting",
     action: "Meeting updated",
@@ -145,13 +145,13 @@ export async function DELETE(
 
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const meeting = db.findMeetingByRoomCode(clean);
+  const meeting = await db.findMeetingByRoomCode(clean);
   if (!meeting || meeting.hostId !== user.id) {
     return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
   }
 
-  db.deleteMeeting(meeting.id, user.id);
-  db.logActivity({
+  await db.deleteMeeting(meeting.id, user.id);
+  await db.logActivity({
     userId: user.id,
     category: "meeting",
     action: "Meeting deleted",

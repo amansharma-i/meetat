@@ -15,7 +15,7 @@ export async function GET() {
       { status: 403 }
     );
   }
-  return NextResponse.json(getSecuritySnapshot());
+  return NextResponse.json(await getSecuritySnapshot());
 }
 
 export async function POST(request: NextRequest) {
@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (body.action === "ban") {
-    const rec = banIp(ip, body.reason?.trim() || "Manually banned by host", {
+    const rec = await banIp(ip, body.reason?.trim() || "Manually banned by host", {
       permanent: true,
       eventPath: "manual",
     });
@@ -50,7 +50,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (body.action === "unban") {
-    unbanIp(ip);
+    await unbanIp(ip);
     return NextResponse.json({ ok: true });
   }
 

@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid origin." }, { status: 403 });
     }
 
-    const challengeValid = db.consumeMatchingToken(
+    const challengeValid = await db.consumeMatchingToken(
       user.email,
       "passkey_register",
       hashToken(clientData.challenge)
@@ -75,7 +75,7 @@ export async function POST(request: NextRequest) {
     }
 
     const algorithm = body.algorithm === -257 ? -257 : -7;
-    const saved = db.createPasskey({
+    const saved = await db.createPasskey({
       userId: user.id,
       credentialId: body.credentialId,
       publicKeySpkiBase64: body.publicKeySpkiBase64,
@@ -85,14 +85,14 @@ export async function POST(request: NextRequest) {
       transports: Array.isArray(body.transports) ? body.transports : undefined,
     });
 
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "auth",
       action: "Passkey registered",
       detail: `Added passkey "${saved.label}" for passwordless sign-in`,
       roomCode: null,
     });
-    db.createNotification({
+    await db.createNotification({
       userId: user.id,
       type: "security",
       title: "New passkey added",

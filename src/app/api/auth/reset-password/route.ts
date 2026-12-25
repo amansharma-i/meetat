@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const ok = db.consumeMatchingToken(email, "password_reset", hashToken(code));
+    const ok = await db.consumeMatchingToken(email, "password_reset", hashToken(code));
     if (!ok) {
       return NextResponse.json(
         { error: "That reset code is invalid or expired." },
@@ -36,12 +36,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const user = db.findUserByEmail(email);
+    const user = await db.findUserByEmail(email);
     if (!user) {
       return NextResponse.json({ error: "Account not found." }, { status: 404 });
     }
 
-    db.updateUser(user.id, {
+    await db.updateUser(user.id, {
       passwordHash: hashPassword(password),
       emailVerifiedAt: user.emailVerifiedAt ?? new Date().toISOString(),
     });

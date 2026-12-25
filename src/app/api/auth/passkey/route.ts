@@ -9,7 +9,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const passkeys = db.listPasskeysByUser(user.id).map((p) => ({
+  const passkeys = (await db.listPasskeysByUser(user.id)).map((p) => ({
     id: p.id,
     label: p.label,
     algorithm: p.algorithm,
@@ -28,9 +28,9 @@ export async function DELETE(request: NextRequest) {
   if (!id) {
     return NextResponse.json({ error: "Passkey id required." }, { status: 400 });
   }
-  const removed = db.deletePasskey(id, user.id);
+  const removed = await db.deletePasskey(id, user.id);
   if (removed) {
-    db.logActivity({
+    await db.logActivity({
       userId: user.id,
       category: "auth",
       action: "Passkey removed",
