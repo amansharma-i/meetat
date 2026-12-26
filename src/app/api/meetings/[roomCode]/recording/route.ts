@@ -1,20 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { EgressClient, EncodedFileOutput, EncodedFileType, S3Upload } from "livekit-server-sdk";
+import { EncodedFileOutput, EncodedFileType, S3Upload } from "livekit-server-sdk";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { sanitizeRoomCode } from "@/lib/utils";
 import { guardApiRequest } from "@/lib/security/guard";
 import { db } from "@/lib/store";
+import { getEgressClient } from "@/lib/livekit-admin";
 
 export const runtime = "nodejs";
-
-function getEgressClient(): EgressClient | null {
-  const url = (process.env.LIVEKIT_URL ?? "").trim().replace(/^['"]|['"]$/g, "").replace(/\/+$/, "");
-  const apiKey = (process.env.LIVEKIT_API_KEY ?? "").trim().replace(/^['"]|['"]$/g, "");
-  const apiSecret = (process.env.LIVEKIT_API_SECRET ?? "").trim().replace(/^['"]|['"]$/g, "");
-  if (!url || !apiKey || !apiSecret) return null;
-  const httpUrl = url.replace(/^wss:/, "https:").replace(/^ws:/, "http:");
-  return new EgressClient(httpUrl, apiKey, apiSecret);
-}
 
 export async function POST(
   request: NextRequest,
@@ -34,10 +26,35 @@ export async function POST(
 
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const body = (await request.json()) as {
-    action?: "start" | "stop";
-    egressId?: string;
-  };
+  const meeting = await db.findMeetingByRoomCode(clean);
+  if (!meeting) {
+    return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
+  }
+
+  const isHost = meeting.hostId === user.id;
+  const isCoHost = (meeting.coHostEmails ?? []).some(
+    (e) => e.toLowerCase() === user.email.toLowerCase()
+  );
+  if (!isHost && !isCoHost) {
+    return NextResponse.json(
+      { error: "Only the host or co-host can manage cloud recordings." },
+      { status: 403 }
+    );
+  }
+
+  let body: { action?: string; egressId?: string };
+  try {
+    body = (await request.json()) as { action?: string; egressId?: string };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+
+  if (body.action !== "start" && body.action !== "stop") {
+    return NextResponse.json(
+      { error: "Action must be either start or stop." },
+      { status: 400 }
+    );
+  }
 
   const egress = getEgressClient();
   if (!egress) {
@@ -51,9 +68,30 @@ export async function POST(
   }
 
   try {
-    if (body.action === "stop" && body.egressId) {
-      await egress.stopEgress(body.egressId);
-      await db.updateRecordingByEgressId(body.egressId, { status: "ready" });
+    if (body.action === "stop") {
+      const egressId = (body.egressId ?? "").trim();
+      if (!egressId) {
+        return NextResponse.json(
+          { error: "An egress id is required to stop a recording." },
+          { status: 400 }
+        );
+      }
+      const recording = await db.findRecordingByEgressId(egressId);
+      if (!recording || recording.roomCode !== clean) {
+        return NextResponse.json(
+          { error: "Recording not found for this meeting." },
+          { status: 404 }
+        );
+      }
+      if (!isHost && recording.hostId !== user.id) {
+        return NextResponse.json(
+          { error: "Only the host or the recording owner can stop this recording." },
+          { status: 403 }
+        );
+      }
+      await egress.stopEgress(egressId);
+      // The recording stays in "recording" state until LiveKit finalizes the
+      // egress; the storage webhook/finalizer marks it ready once the file exists.
       return NextResponse.json({ ok: true, recording: false });
     }
 

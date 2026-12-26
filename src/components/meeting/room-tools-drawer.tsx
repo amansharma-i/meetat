@@ -34,14 +34,15 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 import { downloadTextFile } from "@/lib/video-effects";
 import { studioSound, type StudioSound } from "@/lib/sounds";
-import type {
-  BreakoutRoom,
-  ChatMessage,
-  DrawerTab,
-  PollItem,
-  QaItem,
-  RoomRole,
-  TranscriptEntry,
+import {
+  sanitizeChatFileAttachment,
+  type BreakoutRoom,
+  type ChatMessage,
+  type DrawerTab,
+  type PollItem,
+  type QaItem,
+  type RoomRole,
+  type TranscriptEntry,
 } from "@/components/meeting/room-types";
 
 const MAX_FILE_BYTES = 180_000; // safe WebRTC DataChannel payload cap
@@ -411,7 +412,9 @@ export function RoomToolsDrawer({
                       : "Share links, small files, or notes with everyone in the room."}
                   </p>
                 ) : (
-                  visibleMessages.map((m) => (
+                  visibleMessages.map((m) => {
+                    const safeFile = m.file ? sanitizeChatFileAttachment(m.file) : undefined;
+                    return (
                     <div
                       key={m.id}
                       className={cn(
@@ -438,18 +441,19 @@ export function RoomToolsDrawer({
                       <p className="mt-1 whitespace-pre-wrap break-words text-studio-text">
                         {renderSafeLinks(m.text)}
                       </p>
-                      {m.file && (
+                      {safeFile && (
                         <a
-                          href={m.file.dataUrl}
-                          download={m.file.name}
+                          href={safeFile.dataUrl}
+                          download={safeFile.name}
                           className="mt-2 inline-flex items-center gap-1.5 rounded-[7px] bg-studio-deep/75 px-2.5 py-1.5 text-[11.5px] text-signal hover:underline"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          {m.file.name} ({Math.round(m.file.size / 1024)} KB)
+                          {safeFile.name} ({Math.round(safeFile.size / 1024)} KB)
                         </a>
                       )}
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 

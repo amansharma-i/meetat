@@ -64,6 +64,19 @@ export function sanitizeRoomCode(raw: string): string {
     .slice(0, 64);
 }
 
+export const MIN_PASSCODE_LENGTH = 4;
+export const MAX_PASSCODE_LENGTH = 64;
+
+export function validatePasscode(passcode: string): string | null {
+  if (passcode.length < MIN_PASSCODE_LENGTH) {
+    return `Passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`;
+  }
+  if (passcode.length > MAX_PASSCODE_LENGTH) {
+    return `Passcode must be at most ${MAX_PASSCODE_LENGTH} characters.`;
+  }
+  return null;
+}
+
 export function formatDuration(seconds: number): string {
   const hrs = Math.floor(seconds / 3600);
   const mins = Math.floor((seconds % 3600) / 60);

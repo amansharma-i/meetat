@@ -4,6 +4,61 @@ import type { StudioSound } from "@/lib/sounds";
 
 export type RoomRole = "host" | "cohost" | "participant";
 
+export type ChatFileAttachment = {
+  name: string;
+  size: number;
+  mime: string;
+  dataUrl: string;
+};
+
+const BLOCKED_ATTACHMENT_MIME_PARTS = [
+  "html",
+  "svg",
+  "javascript",
+  "ecmascript",
+  "xml",
+];
+
+const MAX_ATTACHMENT_DATA_URL_CHARS = 400_000;
+
+/**
+ * Validates an attachment received over the LiveKit data channel so a hostile
+ * peer can't inject a `javascript:`/`data:text/html` link into the chat UI.
+ */
+export function sanitizeChatFileAttachment(input: unknown): ChatFileAttachment | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const raw = input as Partial<ChatFileAttachment>;
+  if (
+    typeof raw.name !== "string" ||
+    typeof raw.mime !== "string" ||
+    typeof raw.dataUrl !== "string"
+  ) {
+    return undefined;
+  }
+  const dataUrl = raw.dataUrl;
+  if (dataUrl.length > MAX_ATTACHMENT_DATA_URL_CHARS) return undefined;
+  const match = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,[a-z0-9+/=\s]+$/i.exec(dataUrl);
+  if (!match) return undefined;
+  const mime = raw.mime.trim().toLowerCase() || match[1].toLowerCase();
+  if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime)) return undefined;
+  if (BLOCKED_ATTACHMENT_MIME_PARTS.some((part) => mime.includes(part))) {
+    return undefined;
+  }
+  if (BLOCKED_ATTACHMENT_MIME_PARTS.some((part) => match[1].toLowerCase().includes(part))) {
+    return undefined;
+  }
+  const size =
+    typeof raw.size === "number" && Number.isFinite(raw.size) && raw.size >= 0
+      ? Math.min(raw.size, MAX_ATTACHMENT_DATA_URL_CHARS)
+      : Math.floor((dataUrl.length * 3) / 4);
+  return {
+    name: raw.name.trim().slice(0, 120) || "Attachment",
+    size,
+    mime,
+    dataUrl,
+  };
+}
+
 export type ChatMessage = {
   id: string;
   sender: string;
@@ -13,12 +68,7 @@ export type ChatMessage = {
   text: string;
   timestamp: number;
   self?: boolean;
-  file?: {
-    name: string;
-    size: number;
-    mime: string;
-    dataUrl: string;
-  };
+  file?: ChatFileAttachment;
 };
 
 export type PollItem = {
@@ -69,7 +119,7 @@ export type DataPayload =
       targetName?: string | null;
       text: string;
       timestamp: number;
-      file?: { name: string; size: number; mime: string; dataUrl: string };
+      file?: ChatFileAttachment;
     }
   | { type: "hand"; identity: string; raised: boolean; sender: string }
   | { type: "lower_all_hands" }

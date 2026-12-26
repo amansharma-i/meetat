@@ -18,7 +18,13 @@ type SecurityUser = {
   providers: string[];
 };
 
-export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
+export function SecurityPanel({
+  initialUser,
+  onTwoFactorChange,
+}: {
+  initialUser: SecurityUser;
+  onTwoFactorChange?: (enabled: boolean) => void;
+}) {
   const [enabled, setEnabled] = useState(initialUser.twoFactorEnabled);
   const [secret, setSecret] = useState<string | null>(null);
   const [otpauthUri, setOtpauthUri] = useState<string | null>(null);
@@ -34,7 +40,9 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
   >([]);
   const [passkeyLabel, setPasskeyLabel] = useState("");
   const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [deletingPasskeyId, setDeletingPasskeyId] = useState<string | null>(null);
   const [passkeyMsg, setPasskeyMsg] = useState<string | null>(null);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [canUsePasskey, setCanUsePasskey] = useState(false);
 
   useEffect(() => {
@@ -51,7 +59,7 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
     e.preventDefault();
     setPasskeyBusy(true);
     setPasskeyMsg(null);
-    setError(null);
+    setPasskeyError(null);
     try {
       const added = await registerPasskey(passkeyLabel.trim() || "This device");
       setPasskeys((prev) => [added, ...prev]);
@@ -59,19 +67,33 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
       studioSound.play("cohost");
       setPasskeyMsg("Passkey registered. You can now sign in passwordlessly.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add passkey.");
+      setPasskeyError(err instanceof Error ? err.message : "Could not add passkey.");
     } finally {
       setPasskeyBusy(false);
     }
   };
 
   const handleDeletePasskey = async (id: string) => {
-    const res = await fetch(`/api/auth/passkey?id=${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-    if (res.ok) {
+    setPasskeyMsg(null);
+    setPasskeyError(null);
+    setDeletingPasskeyId(id);
+    try {
+      const res = await fetch(`/api/auth/passkey?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        setPasskeyError(data.error || "Could not remove passkey.");
+        return;
+      }
       setPasskeys((prev) => prev.filter((p) => p.id !== id));
       studioSound.play("click");
+    } catch (err) {
+      setPasskeyError(
+        err instanceof Error ? err.message : "Network error while removing passkey."
+      );
+    } finally {
+      setDeletingPasskeyId(null);
     }
   };
 
@@ -80,7 +102,7 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
     setError(null);
     try {
       const res = await fetch("/api/auth/2fa/setup", { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "Could not start 2FA setup.");
         return;
@@ -88,6 +110,8 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
       setSecret(data.secret);
       setOtpauthUri(data.otpauthUri);
       studioSound.play("click");
+    } catch {
+      setError("Network error while starting 2FA setup.");
     } finally {
       setLoading(false);
     }
@@ -103,17 +127,20 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "Invalid authenticator code.");
         return;
       }
       studioSound.play("join");
       setEnabled(true);
+      onTwoFactorChange?.(true);
       setRecoveryCodes(data.recoveryCodes);
       setSecret(null);
       setOtpauthUri(null);
       setCode("");
+    } catch {
+      setError("Network error while enabling 2FA.");
     } finally {
       setLoading(false);
     }
@@ -129,15 +156,18 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "Invalid authenticator code.");
         return;
       }
       studioSound.play("click");
       setEnabled(false);
+      onTwoFactorChange?.(false);
       setRecoveryCodes(null);
       setCode("");
+    } catch {
+      setError("Network error while disabling 2FA.");
     } finally {
       setLoading(false);
     }
@@ -145,9 +175,13 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
 
   const copySecret = async () => {
     if (!secret) return;
-    await navigator.clipboard.writeText(secret);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setError("Could not copy the setup key. Select it and copy manually.");
+    }
   };
 
   return (
@@ -339,6 +373,11 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
             </p>
           )}
           {passkeyMsg && <p className="text-[12.5px] text-signal">{passkeyMsg}</p>}
+          {passkeyError && (
+            <p role="alert" className="text-[12.5px] text-danger">
+              {passkeyError}
+            </p>
+          )}
 
           <div className="divide-y divide-hairline rounded-[10px] bg-studio-deep/55">
             {passkeys.length === 0 ? (
@@ -363,8 +402,9 @@ export function SecurityPanel({ initialUser }: { initialUser: SecurityUser }) {
                   <button
                     type="button"
                     onClick={() => void handleDeletePasskey(pk.id)}
+                    disabled={deletingPasskeyId === pk.id}
                     aria-label={`Remove passkey ${pk.label}`}
-                    className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-studio-muted hover:text-danger cursor-pointer"
+                    className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-studio-muted hover:text-danger disabled:opacity-50 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

@@ -38,5 +38,8 @@ export async function DELETE(request: NextRequest) {
       roomCode: null,
     });
   }
-  return NextResponse.json({ ok: removed });
+  if (!removed) {
+    return NextResponse.json({ error: "Passkey not found." }, { status: 404 });
+  }
+  return NextResponse.json({ ok: true });
 }

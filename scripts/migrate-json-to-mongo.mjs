@@ -35,7 +35,7 @@ function readJson(name) {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (err) {
     console.error(`Could not parse ${file}:`, err.message);
-    return null;
+    throw new Error(`Aborting migration: invalid JSON in ${file}`);
   }
 }
 
@@ -51,18 +51,48 @@ function resolveDbName(uri) {
   return "meetat";
 }
 
+function normalizeDoc(collectionName, doc) {
+  const normalized = { ...doc };
+  if (
+    (collectionName === "users" ||
+      collectionName === "newsletterSubscribers" ||
+      collectionName === "securityBans") &&
+    typeof normalized.email === "string"
+  ) {
+    normalized.email = normalized.email.trim().toLowerCase();
+  }
+  return normalized;
+}
+
 async function upsertMany(db, collectionName, docs, keyFields) {
-  if (!docs || docs.length === 0) return 0;
+  if (!Array.isArray(docs) || docs.length === 0) return 0;
   const collection = db.collection(collectionName);
-  const ops = docs.map((doc) => {
+
+  // Deduplicate by natural key so case-variant/duplicate legacy rows don't
+  // violate unique indexes or race within the unordered bulk write.
+  const deduped = new Map();
+  for (const raw of docs) {
+    if (!raw || typeof raw !== "object") continue;
+    const doc = normalizeDoc(collectionName, raw);
+    const key = keyFields
+      .map((field) => JSON.stringify(doc[field] ?? null))
+      .join("|");
+    deduped.set(key, doc);
+  }
+
+  const ops = Array.from(deduped.values()).map((doc) => {
     const filter = {};
     for (const field of keyFields) filter[field] = doc[field];
     const replacement = { ...doc };
     delete replacement._id;
     return { replaceOne: { filter, replacement, upsert: true } };
   });
+  if (ops.length === 0) return 0;
+
   const res = await collection.bulkWrite(ops, { ordered: false });
-  return res.upsertedCount + res.modifiedCount + res.matchedCount;
+  // matchedCount includes modified documents, so this is the total number of
+  // source documents written (inserted or matched for replacement).
+  return res.upsertedCount + res.matchedCount;
 }
 
 async function run() {

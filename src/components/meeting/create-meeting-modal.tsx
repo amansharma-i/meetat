@@ -3,7 +3,11 @@
 import { useEffect, useState, FormEvent } from "react";
 import Link from "next/link";
 import { Lock, Radio, Users, X } from "lucide-react";
-import { cn, generateRoomCode } from "@/lib/utils";
+import {
+  cn,
+  generateRoomCode,
+  MIN_PASSCODE_LENGTH,
+} from "@/lib/utils";
 import { studioSound } from "@/lib/sounds";
 import type { MeetingRecord } from "@/lib/store";
 
@@ -49,6 +53,10 @@ export function CreateMeetingModal({
     const cleanPasscode = passcode.trim();
     if (!cleanPasscode) {
       setError("Enter a meeting passcode.");
+      return;
+    }
+    if (cleanPasscode.length < MIN_PASSCODE_LENGTH) {
+      setError(`Passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`);
       return;
     }
     setSubmitting(true);
@@ -158,6 +166,7 @@ export function CreateMeetingModal({
               id="create-meeting-passcode"
               type="text"
               required
+              minLength={MIN_PASSCODE_LENGTH}
               maxLength={24}
               value={passcode}
               onChange={(e) => {

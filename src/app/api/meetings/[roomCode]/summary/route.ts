@@ -2,8 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { guardApiRequest } from "@/lib/security/guard";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { db } from "@/lib/store";
+import { sanitizeRoomCode } from "@/lib/utils";
 
 export const runtime = "nodejs";
+
+const MAX_TRANSCRIPT_LINES = 200;
+const MAX_SPEAKER_CHARS = 80;
+const MAX_LINE_CHARS = 1200;
+const MAX_TRANSCRIPT_CHARS = 24_000;
 
 type TranscriptLine = {
   speaker: string;
@@ -48,6 +54,40 @@ function buildExtractiveSummary(lines: TranscriptLine[]): SummaryResult {
   };
 }
 
+function sanitizeTranscript(input: unknown): TranscriptLine[] {
+  if (!Array.isArray(input)) return [];
+  const lines: TranscriptLine[] = [];
+  let totalChars = 0;
+
+  for (const raw of input.slice(-MAX_TRANSCRIPT_LINES)) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as { speaker?: unknown; text?: unknown };
+    const speaker =
+      typeof entry.speaker === "string"
+        ? entry.speaker.trim().slice(0, MAX_SPEAKER_CHARS)
+        : "";
+    const text =
+      typeof entry.text === "string"
+        ? entry.text.trim().slice(0, MAX_LINE_CHARS)
+        : "";
+    if (!text) continue;
+    const lineChars = speaker.length + text.length;
+    if (totalChars + lineChars > MAX_TRANSCRIPT_CHARS) break;
+    totalChars += lineChars;
+    lines.push({ speaker: speaker || "Participant", text });
+  }
+  return lines;
+}
+
+function cleanStringList(value: unknown, maxItems: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string | number => typeof item === "string" || typeof item === "number")
+    .map((item) => String(item).trim().slice(0, 500))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
@@ -62,12 +102,37 @@ export async function POST(
   if (blocked) return blocked;
 
   try {
+    const user = await getCurrentUserRecord();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const { roomCode } = await context.params;
-    const body = JSON.parse(rawText) as {
-      transcript?: TranscriptLine[];
-      room?: string;
-    };
-    const lines = (body.transcript ?? []).slice(-400);
+    const clean = sanitizeRoomCode(roomCode);
+    const meeting = await db.findMeetingByRoomCode(clean);
+    if (!meeting) {
+      return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
+    }
+
+    const isHost = meeting.hostId === user.id;
+    const isCoHost = (meeting.coHostEmails ?? []).some(
+      (e) => e.toLowerCase() === user.email.toLowerCase()
+    );
+    if (!isHost && !isCoHost) {
+      return NextResponse.json(
+        { error: "Only the host or co-host can generate meeting summaries." },
+        { status: 403 }
+      );
+    }
+
+    let body: { transcript?: unknown; room?: unknown };
+    try {
+      body = JSON.parse(rawText) as { transcript?: unknown; room?: unknown };
+    } catch {
+      return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+    }
+
+    const lines = sanitizeTranscript(body.transcript);
     if (lines.length === 0) {
       return NextResponse.json(
         {
@@ -94,6 +159,7 @@ export async function POST(
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({
           systemInstruction: {
             parts: [
@@ -125,55 +191,53 @@ export async function POST(
         };
         const rawJson =
           data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-        const parsed = JSON.parse(rawJson) as {
-          overview?: string;
-          highlights?: unknown;
-          actionItems?: unknown;
-        };
-        result = {
-          overview: parsed.overview || "Meeting summary ready.",
-          highlights: Array.isArray(parsed.highlights)
-            ? parsed.highlights.map(String)
-            : [],
-          actionItems: Array.isArray(parsed.actionItems)
-            ? parsed.actionItems.map(String)
-            : [],
-          provider: model,
-        };
+        try {
+          const parsed = JSON.parse(rawJson) as {
+            overview?: unknown;
+            highlights?: unknown;
+            actionItems?: unknown;
+          };
+          result = {
+            overview:
+              typeof parsed.overview === "string" && parsed.overview.trim()
+                ? parsed.overview.trim().slice(0, 2000)
+                : "Meeting summary ready.",
+            highlights: cleanStringList(parsed.highlights, 10),
+            actionItems: cleanStringList(parsed.actionItems, 10),
+            provider: model,
+          };
+        } catch {
+          result = buildExtractiveSummary(lines);
+        }
       }
     }
 
-    // Save summary to the signed-in user's archive automatically
-    const user = await getCurrentUserRecord();
-    let savedId: string | undefined;
-    if (user) {
-      const saved = await db.createSummary({
-        hostId: user.id,
-        roomCode: body.room || roomCode,
-        title: `Summary · ${body.room || roomCode}`,
-        overview: result.overview,
-        highlights: result.highlights,
-        actionItems: result.actionItems,
-        transcriptText: transcriptText.slice(0, 12000),
-        transcriptCount: lines.length,
-        provider: result.provider,
-      });
-      savedId = saved.id;
-      await db.logActivity({
-        userId: user.id,
-        category: "summary",
-        action: "AI summary generated",
-        detail: `Summarized ${lines.length} transcript lines using ${result.provider}`,
-        roomCode: body.room || roomCode,
-      });
-      await db.createNotification({
-        userId: user.id,
-        type: "summary",
-        title: `AI notes ready: ${body.room || roomCode}`,
-        message: `${result.highlights.length} highlight(s) and ${result.actionItems.length} action item(s) saved to your dashboard.`,
-        href: "/dashboard",
-      });
-    }
+    const saved = await db.createSummary({
+      hostId: user.id,
+      roomCode: clean,
+      title: `Summary · ${meeting.title}`,
+      overview: result.overview,
+      highlights: result.highlights,
+      actionItems: result.actionItems,
+      transcriptText: transcriptText.slice(0, 12000),
+      transcriptCount: lines.length,
+      provider: result.provider,
+    });
+    const savedId = saved.id;
+    await db.logActivity({
+      userId: user.id,
+      category: "summary",
+      action: "AI summary generated",
+      detail: `Summarized ${lines.length} transcript lines using ${result.provider}`,
+      roomCode: clean,
+    });
+    await db.createNotification({
+      userId: user.id,
+      type: "summary",
+      title: `AI notes ready: ${meeting.title}`,
+      message: `${result.highlights.length} highlight(s) and ${result.actionItems.length} action item(s) saved to your dashboard.`,
+      href: "/dashboard",
+    });
 
     return NextResponse.json({ summary: result, savedId });
   } catch (err) {

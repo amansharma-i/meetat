@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { db, type MeetingRecurrence } from "@/lib/store";
-import { generateRoomCode, sanitizeRoomCode } from "@/lib/utils";
+import { generateRoomCode, sanitizeRoomCode, validatePasscode } from "@/lib/utils";
 import { hashToken } from "@/lib/auth/crypto";
 import { sendMeetingInviteEmail } from "@/lib/auth/email";
 import { guardApiRequest } from "@/lib/security/guard";
@@ -103,6 +103,10 @@ export async function POST(request: NextRequest) {
         { error: "Enter a meeting passcode." },
         { status: 400 }
       );
+    }
+    const passcodeError = validatePasscode(passcodeClean);
+    if (passcodeError) {
+      return NextResponse.json({ error: passcodeError }, { status: 400 });
     }
 
     const meeting = await db.createMeeting({

@@ -108,10 +108,23 @@ export function WhiteboardOverlay({
   }, [strokes, drawSegment]);
 
   const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const intrinsicWidth = canvas.width || 1280;
+    const intrinsicHeight = canvas.height || 720;
+    // The canvas is styled with `object-contain`, so the bitmap is centered
+    // inside the element box with letterboxing when aspect ratios differ.
+    const scale = Math.min(
+      rect.width / intrinsicWidth,
+      rect.height / intrinsicHeight
+    );
+    const renderedWidth = intrinsicWidth * scale;
+    const renderedHeight = intrinsicHeight * scale;
+    const offsetX = rect.left + (rect.width - renderedWidth) / 2;
+    const offsetY = rect.top + (rect.height - renderedHeight) / 2;
     return {
-      x: (e.clientX - rect.left) / rect.width,
-      y: (e.clientY - rect.top) / rect.height,
+      x: Math.min(1, Math.max(0, (e.clientX - offsetX) / renderedWidth)),
+      y: Math.min(1, Math.max(0, (e.clientY - offsetY) / renderedHeight)),
     };
   };
 

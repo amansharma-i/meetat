@@ -1,4 +1,9 @@
-import { MongoClient, type Db } from "mongodb";
+import {
+  MongoClient,
+  type Db,
+  type IndexDescription,
+  type ObjectId,
+} from "mongodb";
 
 const DEFAULT_URI = "mongodb://127.0.0.1:27017/meetat";
 const DEFAULT_DB_NAME = "meetat";
@@ -24,7 +29,71 @@ function resolveDbName(uri: string): string {
   return DEFAULT_DB_NAME;
 }
 
+async function ensureUniqueIndexSafe(
+  db: Db,
+  collectionName: string,
+  keys: IndexDescription["key"],
+  options: {
+    name: string;
+    partialFilterExpression?: Record<string, unknown>;
+  },
+  duplicateFilter: Record<string, unknown>
+): Promise<void> {
+  const collection = db.collection(collectionName);
+  const create = () =>
+    collection.createIndex(keys, {
+      name: options.name,
+      unique: true,
+      ...(options.partialFilterExpression
+        ? { partialFilterExpression: options.partialFilterExpression }
+        : {}),
+    });
+
+  try {
+    await create();
+    return;
+  } catch (err) {
+    const code = (err as { code?: number }).code;
+    if (code !== 11000 && code !== 86) throw err;
+  }
+
+  // Existing duplicate rows prevent the unique index. Keep the oldest document
+  // for each key and remove the duplicates before retrying.
+  const groupId: Record<string, string> = {};
+  for (const field of Object.keys(keys)) groupId[field] = `$${field}`;
+  const duplicates = await collection
+    .aggregate<{ _id: Record<string, unknown>; ids: ObjectId[]; count: number }>([
+      { $match: duplicateFilter },
+      { $sort: { _id: 1 } },
+      {
+        $group: {
+          _id: groupId,
+          ids: { $push: "$_id" },
+          count: { $sum: 1 },
+        },
+      },
+      { $match: { count: { $gt: 1 } } },
+    ])
+    .toArray();
+
+  if (duplicates.length > 0) {
+    await collection.bulkWrite(
+      duplicates.map((group) => ({
+        deleteMany: {
+          filter: { _id: { $in: group.ids.slice(1) } },
+        },
+      })),
+      { ordered: false }
+    );
+  }
+  await create();
+}
+
 async function ensureIndexes(db: Db): Promise<void> {
+  // Legacy non-unique indexes that conflict with the unique variants below.
+  await db.collection("waitingRoom").dropIndex("roomCode_1_id_1").catch(() => {});
+  await db.collection("recordings").dropIndex("egressId_1").catch(() => {});
+
   await Promise.all([
     db.collection("users").createIndex({ email: 1 }, { unique: true }),
     db.collection("users").createIndex(
@@ -38,10 +107,28 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("tokens").createIndex({ email: 1, purpose: 1 }),
     db.collection("meetings").createIndex({ roomCode: 1 }, { unique: true }),
     db.collection("meetings").createIndex({ hostId: 1 }),
-    db.collection("waitingRoom").createIndex({ roomCode: 1, id: 1 }),
+    ensureUniqueIndexSafe(
+      db,
+      "waitingRoom",
+      { roomCode: 1, id: 1 },
+      { name: "uniq_waiting_room_entry" },
+      {
+        roomCode: { $type: "string" },
+        id: { $type: "string" },
+      }
+    ),
     db.collection("recordings").createIndex({ hostId: 1 }),
     db.collection("recordings").createIndex({ roomCode: 1 }),
-    db.collection("recordings").createIndex({ egressId: 1 }),
+    ensureUniqueIndexSafe(
+      db,
+      "recordings",
+      { egressId: 1 },
+      {
+        name: "uniq_recording_egress",
+        partialFilterExpression: { egressId: { $type: "string" } },
+      },
+      { egressId: { $type: "string" } }
+    ),
     db.collection("summaries").createIndex({ hostId: 1 }),
     db.collection("notifications").createIndex({ userId: 1, createdAt: -1 }),
     db.collection("activityLogs").createIndex({ userId: 1, createdAt: -1 }),

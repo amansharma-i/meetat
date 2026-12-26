@@ -99,6 +99,7 @@ export type WaitingEntry = {
   name: string;
   status: "waiting" | "admitted" | "denied";
   requestedAt: string;
+  decidedAt?: string;
 };
 
 export type RecordingRecord = {
@@ -528,8 +529,22 @@ export const db = {
       status: "waiting",
       requestedAt: new Date().toISOString(),
     };
-    await waitingRoom.insertOne({ ...entry });
+    try {
+      await waitingRoom.insertOne({ ...entry });
+    } catch (err) {
+      // A concurrent request inserted the same entry id first.
+      if ((err as { code?: number }).code === 11000) {
+        const raced = await waitingRoom.findOne({ id, roomCode }, NO_ID);
+        if (raced) return raced;
+      }
+      throw err;
+    }
     return entry;
+  },
+
+  async deleteWaitingEntries(roomCode: string): Promise<void> {
+    const waitingRoom = await col<WaitingEntry>("waitingRoom");
+    await waitingRoom.deleteMany({ roomCode });
   },
 
   async findWaitingEntry(id: string): Promise<WaitingEntry | undefined> {
@@ -545,7 +560,7 @@ export const db = {
     const waitingRoom = await col<WaitingEntry>("waitingRoom");
     const updated = await waitingRoom.findOneAndUpdate(
       { id, roomCode },
-      { $set: { status } },
+      { $set: { status, decidedAt: new Date().toISOString() } },
       { returnDocument: "after", projection: { _id: 0 } }
     );
     return updated ?? null;
@@ -571,6 +586,15 @@ export const db = {
     };
     await recordings.insertOne({ ...rec });
     return rec;
+  },
+
+  async findRecordingByEgressId(
+    egressId: string
+  ): Promise<RecordingRecord | undefined> {
+    const recordings = await col<RecordingRecord>("recordings");
+    return (
+      (await recordings.findOne({ egressId }, NO_ID)) ?? undefined
+    );
   },
 
   async updateRecordingByEgressId(

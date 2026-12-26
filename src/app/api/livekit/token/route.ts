@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { AccessToken } from "livekit-server-sdk";
 import { sanitizeRoomCode } from "@/lib/utils";
@@ -19,6 +20,16 @@ type TokenRequestBody = {
   waitingEntryId?: string;
 };
 
+// A waiting-room or lock admission stays valid for the same lifetime as a
+// LiveKit token so admitted guests can move between breakouts and reconnect.
+const ADMISSION_TTL_MS = 4 * 60 * 60 * 1000;
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 function readLiveKitConfig() {
   const url = (process.env.LIVEKIT_URL ?? "").trim().replace(/^['"]|['"]$/g, "").replace(/\/+$/, "");
   const apiKey = (process.env.LIVEKIT_API_KEY ?? "").trim().replace(/^['"]|['"]$/g, "");
@@ -38,12 +49,11 @@ export async function POST(request: NextRequest) {
     if (blocked) return blocked;
 
     const body = JSON.parse(rawText) as TokenRequestBody;
-    const room = sanitizeRoomCode(body.room ?? "");
-    const parentRoom = sanitizeRoomCode(body.parentRoom ?? "");
+    const requestedRoom = sanitizeRoomCode(body.room ?? "");
+    const requestedParent = sanitizeRoomCode(body.parentRoom ?? "");
     const displayName = (body.name ?? "").trim().slice(0, 64);
-    const requestedMode = body.mode === "webinar" ? "webinar" : "meeting";
 
-    if (!room) {
+    if (!requestedRoom) {
       return NextResponse.json(
         { error: "Enter a valid room name to join." },
         { status: 400 }
@@ -57,104 +67,141 @@ export async function POST(request: NextRequest) {
     }
 
     const currentUser = await getCurrentUserRecord();
-    // If joining a breakout sub-room, verify against the parent meeting policy
-    const policyRoom =
-      parentRoom && room.startsWith(`${parentRoom}-bo-`) ? parentRoom : room;
+
+    // If joining a breakout sub-room, the parent meeting owns the policy and
+    // the breakout slug must be an actual `<parent>-bo-<number>` child.
+    const breakoutSuffix =
+      requestedParent && requestedRoom.startsWith(`${requestedParent}-bo-`)
+        ? requestedRoom.slice(requestedParent.length + 4)
+        : "";
+    const isBreakout = Boolean(requestedParent) && /^\d{1,2}$/.test(breakoutSuffix);
+    const policyRoom = isBreakout ? requestedParent : requestedRoom;
     const meeting = await db.findMeetingByRoomCode(policyRoom);
-    const isBreakout = policyRoom !== room;
 
-    let effectiveRole: "host" | "cohost" | "participant" = "participant";
-    let effectiveMode: "meeting" | "webinar" = isBreakout ? "meeting" : requestedMode;
-
-    if (meeting) {
-      effectiveMode = isBreakout ? "meeting" : meeting.mode;
-      const isHost = Boolean(currentUser && currentUser.id === meeting.hostId);
-      const isCoHost = Boolean(
-        currentUser &&
-          (meeting.coHostEmails ?? []).some(
-            (c) => c.toLowerCase() === currentUser.email.toLowerCase()
-          )
+    if (!meeting) {
+      return NextResponse.json(
+        {
+          error: "Meeting not found. Check the room code and try again.",
+          code: "MEETING_NOT_FOUND",
+        },
+        { status: 404 }
       );
-      effectiveRole = isHost ? "host" : isCoHost ? "cohost" : "participant";
+    }
 
-      // Enforce room-level bans issued by the host
-      const isBannedFromRoom = (meeting.bannedEntries ?? []).some((b) => {
-        if (currentUser?.email && b.email && b.email.toLowerCase() === currentUser.email.toLowerCase()) {
-          return true;
-        }
-        return !currentUser && b.name.toLowerCase() === displayName.toLowerCase();
-      });
-      if (isBannedFromRoom && !isHost) {
+    if (meeting.endedAt) {
+      return NextResponse.json(
+        {
+          error: "This meeting has ended.",
+          code: "MEETING_ENDED",
+        },
+        { status: 410 }
+      );
+    }
+
+    const effectiveMode: "meeting" | "webinar" = isBreakout ? "meeting" : meeting.mode;
+    const isHost = Boolean(currentUser && currentUser.id === meeting.hostId);
+    const isCoHost = Boolean(
+      currentUser &&
+        (meeting.coHostEmails ?? []).some(
+          (c) => c.toLowerCase() === currentUser.email.toLowerCase()
+        )
+    );
+    const effectiveRole: "host" | "cohost" | "participant" = isHost
+      ? "host"
+      : isCoHost
+        ? "cohost"
+        : "participant";
+
+    // Enforce room-level bans issued by the host. Bans match on account email
+    // or display name so signed-in and guest participants follow the same rule.
+    const lowerName = displayName.toLowerCase();
+    const lowerEmail = currentUser?.email?.toLowerCase();
+    const isBannedFromRoom = (meeting.bannedEntries ?? []).some((b) => {
+      const banEmail = b.email?.trim().toLowerCase();
+      const banName = (b.name ?? "").trim().toLowerCase();
+      if (lowerEmail && banEmail && banEmail === lowerEmail) return true;
+      if (banName && banName === lowerName) return true;
+      return false;
+    });
+    if (isBannedFromRoom && !isHost) {
+      return NextResponse.json(
+        {
+          error: "You have been banned from this meeting by the host.",
+          code: "ROOM_BANNED",
+        },
+        { status: 403 }
+      );
+    }
+
+    // Host and co-hosts bypass the passcode. Everyone else, including guests
+    // entering a breakout, must present it when the meeting has one.
+    if (meeting.passcodeHash && !isHost && !isCoHost) {
+      const provided = (body.passcode ?? "").trim();
+      if (!provided) {
         return NextResponse.json(
           {
-            error: "You have been banned from this meeting by the host.",
-            code: "ROOM_BANNED",
+            error: "This meeting requires a passcode.",
+            code: "PASSCODE_REQUIRED",
+          },
+          { status: 401 }
+        );
+      }
+      if (!constantTimeEquals(hashToken(provided), meeting.passcodeHash)) {
+        await recordStrike(
+          getClientIp(request.headers),
+          "brute_force",
+          "/api/livekit/token",
+          `Wrong meeting passcode attempt for ${policyRoom}`,
+          2
+        );
+        return NextResponse.json(
+          { error: "Incorrect meeting passcode.", code: "INVALID_PASSCODE" },
+          { status: 403 }
+        );
+      }
+    }
+
+    // Locked rooms and waiting-room-enabled rooms both require host admission.
+    if ((meeting.waitingRoom || meeting.locked) && !isHost && !isCoHost) {
+      const entryId = (body.waitingEntryId ?? "").trim();
+      const entry = entryId ? await db.findWaitingEntry(entryId) : undefined;
+      if (!entry || entry.roomCode !== policyRoom) {
+        return NextResponse.json(
+          {
+            error: "Waiting room admission required.",
+            code: "WAITING_ROOM_REQUIRED",
           },
           { status: 403 }
         );
       }
-
-      // Passcode is strictly optional — only enforced when host configured one
-      if (meeting.passcodeHash && !isHost && !isCoHost && !isBreakout) {
-        const provided = (body.passcode ?? "").trim();
-        if (!provided) {
-          return NextResponse.json(
-            {
-              error: "This meeting requires a passcode.",
-              code: "PASSCODE_REQUIRED",
-            },
-            { status: 401 }
-          );
-        }
-        if (hashToken(provided) !== meeting.passcodeHash) {
-          await recordStrike(
-            getClientIp(request.headers),
-            "brute_force",
-            "/api/livekit/token",
-            `Wrong meeting passcode attempt for ${policyRoom}`,
-            2
-          );
-          return NextResponse.json(
-            { error: "Incorrect meeting passcode.", code: "INVALID_PASSCODE" },
-            { status: 403 }
-          );
-        }
+      if (entry.status === "denied") {
+        return NextResponse.json(
+          {
+            error: "The host declined your request to join.",
+            code: "WAITING_ROOM_DENIED",
+          },
+          { status: 403 }
+        );
       }
-
-      // Locked rooms and waiting-room-enabled rooms both require host admission.
-      if ((meeting.waitingRoom || meeting.locked) && !isHost && !isCoHost && !isBreakout) {
-        const entryId = (body.waitingEntryId ?? "").trim();
-        const entry = entryId ? await db.findWaitingEntry(entryId) : undefined;
-        if (!entry || entry.roomCode !== policyRoom) {
-          return NextResponse.json(
-            {
-              error: "Waiting room admission required.",
-              code: "WAITING_ROOM_REQUIRED",
-            },
-            { status: 403 }
-          );
-        }
-        if (entry.status === "denied") {
-          return NextResponse.json(
-            {
-              error: "The host declined your request to join.",
-              code: "WAITING_ROOM_DENIED",
-            },
-            { status: 403 }
-          );
-        }
-        if (entry.status !== "admitted") {
-          return NextResponse.json(
-            {
-              error: "Waiting for the host to admit you.",
-              code: "WAITING_ROOM_PENDING",
-            },
-            { status: 403 }
-          );
-        }
+      if (entry.status !== "admitted") {
+        return NextResponse.json(
+          {
+            error: "Waiting for the host to admit you.",
+            code: "WAITING_ROOM_PENDING",
+          },
+          { status: 403 }
+        );
       }
-    } else if (currentUser) {
-      effectiveRole = body.role === "host" ? "host" : "participant";
+      const decidedAt = Date.parse(entry.decidedAt ?? entry.requestedAt);
+      if (!Number.isFinite(decidedAt) || Date.now() - decidedAt > ADMISSION_TTL_MS) {
+        return NextResponse.json(
+          {
+            error: "Your waiting-room admission expired. Ask the host to admit you again.",
+            code: "WAITING_ROOM_REQUIRED",
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const { url, apiKey, apiSecret } = readLiveKitConfig();
@@ -204,7 +251,7 @@ export async function POST(request: NextRequest) {
     });
 
     token.addGrant({
-      room,
+      room: requestedRoom,
       roomJoin: true,
       canSubscribe: true,
       canPublish,
@@ -217,23 +264,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       token: jwt,
       url,
-      room,
+      room: requestedRoom,
       identity,
       name: displayName,
-      role: effectiveRole === "cohost" ? "cohost" : effectiveRole,
+      role: effectiveRole,
       mode: effectiveMode,
-      meetingPolicy: meeting
-        ? {
-            title: meeting.title,
-            screenShareLocked: Boolean(meeting.screenShareLocked),
-            muteOnEntry: Boolean(meeting.muteOnEntry),
-            allowFileSharing: meeting.allowFileSharing ?? true,
-            allowPolls: meeting.allowPolls ?? true,
-            hasPasscode: Boolean(meeting.passcodeHash),
-            waitingRoom: meeting.waitingRoom,
-            locked: meeting.locked,
-          }
-        : null,
+      meetingPolicy: {
+        title: meeting.title,
+        screenShareLocked: Boolean(meeting.screenShareLocked),
+        muteOnEntry: Boolean(meeting.muteOnEntry),
+        allowFileSharing: meeting.allowFileSharing ?? true,
+        allowPolls: meeting.allowPolls ?? true,
+        hasPasscode: Boolean(meeting.passcodeHash),
+        waitingRoom: meeting.waitingRoom,
+        locked: meeting.locked,
+      },
     });
   } catch (err) {
     console.error("Failed to generate LiveKit token:", err);

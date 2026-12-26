@@ -40,7 +40,7 @@ import { SecurityPanel } from "@/components/settings/security-client";
 import { DeviceCheckStudio } from "@/components/device-check-studio";
 import { CreateMeetingModal } from "@/components/meeting/create-meeting-modal";
 import { studioSound } from "@/lib/sounds";
-import { cn, sanitizeRoomCode } from "@/lib/utils";
+import { cn, MIN_PASSCODE_LENGTH, sanitizeRoomCode } from "@/lib/utils";
 import { buildIcsInvite, downloadTextFile } from "@/lib/video-effects";
 import type {
   ActivityLogRecord,
@@ -72,6 +72,18 @@ type DashTab =
   | "activity"
   | "security"
   | "profile";
+
+const DEFAULT_TIMEZONE = "Asia/Kolkata";
+
+function toLocalDateTimeInput(value: string): string {
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value.slice(0, 16);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 const TIMEZONES = [
   "UTC",
@@ -140,7 +152,7 @@ export function DashboardClient({
   const [mode, setMode] = useState<"meeting" | "webinar">("meeting");
   const [scheduledAt, setScheduledAt] = useState("");
   const [durationMinutes, setDurationMinutes] = useState(60);
-  const [timezone, setTimezone] = useState("Asia/Kolkata");
+  const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE);
   const [recurrence, setRecurrence] = useState<MeetingRecurrence>("none");
   const [passcode, setPasscode] = useState("");
   const [coHostsInput, setCoHostsInput] = useState("");
@@ -169,17 +181,21 @@ export function DashboardClient({
   };
 
   const refreshAux = async () => {
-    const [nRes, aRes] = await Promise.all([
-      fetch("/api/notifications"),
-      fetch("/api/activity"),
-    ]);
-    if (nRes.ok) {
-      const nd = await nRes.json();
-      setNotifications(nd.notifications || []);
-    }
-    if (aRes.ok) {
-      const ad = await aRes.json();
-      setActivityLogs(ad.logs || []);
+    try {
+      const [nRes, aRes] = await Promise.all([
+        fetch("/api/notifications"),
+        fetch("/api/activity"),
+      ]);
+      if (nRes.ok) {
+        const nd = await nRes.json().catch(() => ({}));
+        if (Array.isArray(nd.notifications)) setNotifications(nd.notifications);
+      }
+      if (aRes.ok) {
+        const ad = await aRes.json().catch(() => ({}));
+        if (Array.isArray(ad.logs)) setActivityLogs(ad.logs);
+      }
+    } catch {
+      // Auxiliary refresh failure is non-fatal; keep current data.
     }
   };
 
@@ -191,6 +207,7 @@ export function DashboardClient({
     setMode("meeting");
     setScheduledAt("");
     setDurationMinutes(60);
+    setTimezone(DEFAULT_TIMEZONE);
     setRecurrence("none");
     setPasscode("");
     setCoHostsInput("");
@@ -211,7 +228,7 @@ export function DashboardClient({
     setDescription(m.description || "");
     setCustomCode(m.roomCode);
     setMode(m.mode);
-    setScheduledAt(m.scheduledAt ? m.scheduledAt.slice(0, 16) : "");
+    setScheduledAt(m.scheduledAt ? toLocalDateTimeInput(m.scheduledAt) : "");
     setDurationMinutes(m.durationMinutes ?? 60);
     setTimezone(m.timezone ?? "UTC");
     setRecurrence(m.recurrence ?? "none");
@@ -293,6 +310,10 @@ export function DashboardClient({
     if (!title.trim()) return;
     if (!editingRoomCode && !passcode.trim()) {
       setFormError("Enter a meeting passcode.");
+      return;
+    }
+    if (passcode.trim() && passcode.trim().length < MIN_PASSCODE_LENGTH) {
+      setFormError(`Passcode must be at least ${MIN_PASSCODE_LENGTH} characters.`);
       return;
     }
     setSubmitting(true);
@@ -421,90 +442,116 @@ export function DashboardClient({
   };
 
   const toggleLock = async (m: MeetingRecord) => {
-    const res = await fetch(`/api/meetings/${m.roomCode}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ locked: !m.locked }),
-    });
-    if (res.ok) {
-      const data = await res.json();
+    try {
+      const res = await fetch(`/api/meetings/${m.roomCode}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locked: !m.locked }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.meeting) {
+        showToast(data.error || "Could not update room lock.");
+        return;
+      }
       studioSound.play("click");
       setMeetings((prev) =>
         prev.map((item) => (item.id === m.id ? data.meeting : item))
       );
       void refreshAux();
+    } catch {
+      showToast("Network error while updating room lock.");
     }
   };
 
   const removePasscode = async (m: MeetingRecord) => {
-    const res = await fetch(`/api/meetings/${m.roomCode}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ passcode: null }),
-    });
-    if (res.ok) {
-      const data = await res.json();
+    try {
+      const res = await fetch(`/api/meetings/${m.roomCode}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode: null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.meeting) {
+        showToast(data.error || "Could not remove passcode.");
+        return;
+      }
       setMeetings((prev) =>
         prev.map((item) => (item.id === m.id ? data.meeting : item))
       );
       showToast("Room passcode removed.");
+    } catch {
+      showToast("Network error while removing passcode.");
     }
   };
 
   const handleDeleteMeeting = async (m: MeetingRecord) => {
-    const res = await fetch(`/api/meetings/${m.roomCode}`, {
-      method: "DELETE",
-    });
-    if (res.ok) {
-      studioSound.play("click");
-      setMeetings((prev) => prev.filter((item) => item.id !== m.id));
-      setDeleteTarget(null);
-      showToast("Meeting deleted.");
-      void refreshAux();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      showToast(data.error || "Could not delete meeting.");
+    try {
+      const res = await fetch(`/api/meetings/${m.roomCode}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        studioSound.play("click");
+        setMeetings((prev) => prev.filter((item) => item.id !== m.id));
+        setDeleteTarget(null);
+        showToast("Meeting deleted.");
+        void refreshAux();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || "Could not delete meeting.");
+      }
+    } catch {
+      showToast("Network error while deleting meeting.");
     }
   };
 
   const handleAddCoHost = async (e: FormEvent) => {
     e.preventDefault();
     if (!coHostDialogRoom || !coHostAddEmail.trim()) return;
-    const res = await fetch(`/api/meetings/${coHostDialogRoom.roomCode}/host`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "add_cohost", email: coHostAddEmail.trim() }),
-    });
-    const data = await res.json();
-    if (res.ok && data.meeting) {
-      setMeetings((prev) =>
-        prev.map((m) => (m.id === data.meeting.id ? data.meeting : m))
-      );
-      setCoHostDialogRoom(data.meeting);
-      setCoHostAddEmail("");
-      studioSound.play("cohost");
-      showToast("Co-host added & notified.");
-      void refreshAux();
-    } else {
-      showToast(data.error || "Could not add co-host.");
+    try {
+      const res = await fetch(`/api/meetings/${coHostDialogRoom.roomCode}/host`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add_cohost", email: coHostAddEmail.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.meeting) {
+        setMeetings((prev) =>
+          prev.map((m) => (m.id === data.meeting.id ? data.meeting : m))
+        );
+        setCoHostDialogRoom(data.meeting);
+        setCoHostAddEmail("");
+        studioSound.play("cohost");
+        showToast("Co-host added & notified.");
+        void refreshAux();
+      } else {
+        showToast(data.error || "Could not add co-host.");
+      }
+    } catch {
+      showToast("Network error while adding co-host.");
     }
   };
 
   const handleRemoveCoHost = async (email: string) => {
     if (!coHostDialogRoom) return;
-    const res = await fetch(`/api/meetings/${coHostDialogRoom.roomCode}/host`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "remove_cohost", email }),
-    });
-    const data = await res.json();
-    if (res.ok && data.meeting) {
-      setMeetings((prev) =>
-        prev.map((m) => (m.id === data.meeting.id ? data.meeting : m))
-      );
-      setCoHostDialogRoom(data.meeting);
-      showToast("Co-host removed.");
-      void refreshAux();
+    try {
+      const res = await fetch(`/api/meetings/${coHostDialogRoom.roomCode}/host`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "remove_cohost", email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.meeting) {
+        setMeetings((prev) =>
+          prev.map((m) => (m.id === data.meeting.id ? data.meeting : m))
+        );
+        setCoHostDialogRoom(data.meeting);
+        showToast("Co-host removed.");
+        void refreshAux();
+      } else {
+        showToast(data.error || "Could not remove co-host.");
+      }
+    } catch {
+      showToast("Network error while removing co-host.");
     }
   };
 
@@ -513,22 +560,26 @@ export function DashboardClient({
       showToast("Browser notifications are not supported on this device.");
       return;
     }
-    const perm = await Notification.requestPermission();
-    if (perm === "granted") {
-      new Notification("MeetAt notifications enabled", {
-        body: "You will be notified for scheduled meetings and co-host invites.",
-        icon: "/logo.png",
-      });
-      await fetch("/api/notifications", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "test" }),
-      });
-      void refreshAux();
-      studioSound.play("notification");
-      showToast("Browser notifications enabled.");
-    } else {
-      showToast("Notification permission was declined.");
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === "granted") {
+        new Notification("MeetAt notifications enabled", {
+          body: "You will be notified for scheduled meetings and co-host invites.",
+          icon: "/logo.png",
+        });
+        await fetch("/api/notifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "test" }),
+        }).catch(() => {});
+        void refreshAux();
+        studioSound.play("notification");
+        showToast("Browser notifications enabled.");
+      } else {
+        showToast("Notification permission was declined.");
+      }
+    } catch {
+      showToast("Could not request notification permission.");
     }
   };
 
@@ -1254,13 +1305,20 @@ export function DashboardClient({
                         <button
                           type="button"
                           onClick={async () => {
-                            const res = await fetch(
-                              `/api/recordings?id=${encodeURIComponent(rec.id)}`,
-                              { method: "DELETE" }
-                            );
-                            if (res.ok) {
+                            try {
+                              const res = await fetch(
+                                `/api/recordings?id=${encodeURIComponent(rec.id)}`,
+                                { method: "DELETE" }
+                              );
+                              const data = await res.json().catch(() => ({}));
+                              if (!res.ok) {
+                                showToast(data.error || "Could not remove recording.");
+                                return;
+                              }
                               setRecordings((prev) => prev.filter((r) => r.id !== rec.id));
                               showToast("Recording removed.");
+                            } catch {
+                              showToast("Network error while removing recording.");
                             }
                           }}
                           className="glass-control inline-flex h-8 items-center gap-1 rounded-[7px] px-3 text-[12px] text-studio-muted hover:text-danger cursor-pointer"
@@ -1328,12 +1386,19 @@ export function DashboardClient({
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await fetch(
-                                `/api/summaries?id=${encodeURIComponent(s.id)}`,
-                                { method: "DELETE" }
-                              );
-                              if (res.ok) {
+                              try {
+                                const res = await fetch(
+                                  `/api/summaries?id=${encodeURIComponent(s.id)}`,
+                                  { method: "DELETE" }
+                                );
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  showToast(data.error || "Could not delete summary.");
+                                  return;
+                                }
                                 setSummaries((prev) => prev.filter((item) => item.id !== s.id));
+                              } catch {
+                                showToast("Network error while deleting summary.");
                               }
                             }}
                             className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-studio-muted hover:text-danger cursor-pointer"
@@ -1392,12 +1457,21 @@ export function DashboardClient({
                   <button
                     type="button"
                     onClick={async () => {
-                      await fetch("/api/notifications", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "read_all" }),
-                      });
-                      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+                      try {
+                        const res = await fetch("/api/notifications", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "read_all" }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          showToast(data.error || "Could not mark notifications read.");
+                          return;
+                        }
+                        setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+                      } catch {
+                        showToast("Network error while updating notifications.");
+                      }
                     }}
                     className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] cursor-pointer"
                   >
@@ -1407,12 +1481,21 @@ export function DashboardClient({
                   <button
                     type="button"
                     onClick={async () => {
-                      await fetch("/api/notifications", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "clear" }),
-                      });
-                      setNotifications([]);
+                      try {
+                        const res = await fetch("/api/notifications", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "clear" }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          showToast(data.error || "Could not clear notifications.");
+                          return;
+                        }
+                        setNotifications([]);
+                      } catch {
+                        showToast("Network error while clearing notifications.");
+                      }
                     }}
                     className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] text-studio-muted hover:text-danger cursor-pointer"
                   >
@@ -1478,9 +1561,18 @@ export function DashboardClient({
                 <button
                   type="button"
                   onClick={async () => {
-                    await fetch("/api/activity", { method: "DELETE" });
-                    setActivityLogs([]);
-                    showToast("Activity log cleared.");
+                    try {
+                      const res = await fetch("/api/activity", { method: "DELETE" });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok) {
+                        showToast(data.error || "Could not clear activity log.");
+                        return;
+                      }
+                      setActivityLogs([]);
+                      showToast("Activity log cleared.");
+                    } catch {
+                      showToast("Network error while clearing activity log.");
+                    }
                   }}
                   className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] text-studio-muted hover:text-danger cursor-pointer"
                 >
@@ -1523,7 +1615,14 @@ export function DashboardClient({
           )}
 
           {/* SECURITY, 2FA, PASSKEYS & FIREWALL (embedded tab — no separate page jump!) */}
-          {tab === "security" && <SecurityPanel initialUser={profile} />}
+          {tab === "security" && (
+            <SecurityPanel
+              initialUser={profile}
+              onTwoFactorChange={(enabled) =>
+                setProfile((prev) => ({ ...prev, twoFactorEnabled: enabled }))
+              }
+            />
+          )}
 
           {/* PROFILE & SOCIAL AVATAR */}
           {tab === "profile" && (
@@ -1551,7 +1650,7 @@ export function DashboardClient({
                         avatarUrl: profileAvatarUrl.trim() || null,
                       }),
                     });
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
                     if (res.ok && data.user) {
                       setProfile(data.user);
                       try {
@@ -1562,6 +1661,8 @@ export function DashboardClient({
                     } else {
                       showToast(data.error || "Could not update profile.");
                     }
+                  } catch {
+                    showToast("Network error while updating profile.");
                   } finally {
                     setSavingProfile(false);
                   }
@@ -1877,6 +1978,7 @@ export function DashboardClient({
                 <input
                   type="text"
                   required={!editingRoomCode}
+                  minLength={MIN_PASSCODE_LENGTH}
                   maxLength={24}
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}

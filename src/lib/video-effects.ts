@@ -102,7 +102,8 @@ export function buildIcsInvite(meeting: {
   const end = new Date(start.getTime() + (meeting.durationMinutes ?? 60) * 60_000);
   const fmt = (d: Date) =>
     d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-  const esc = (s: string) => s.replace(/[\r\n]+/g, "\\n").replace(/[,;]/g, "\\$&");
+  const esc = (s: string) =>
+    s.replace(/\\/g, "\\\\").replace(/[\r\n]+/g, "\\n").replace(/[,;]/g, "\\$&");
 
   return [
     "BEGIN:VCALENDAR",

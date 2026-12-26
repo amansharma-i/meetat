@@ -30,14 +30,14 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const meeting = await db.findMeetingByRoomCode(clean);
-  const isHost = Boolean(meeting && meeting.hostId === user.id);
-  const isCoHost = Boolean(
-    meeting &&
-      (meeting.coHostEmails ?? []).some(
-        (c) => c.toLowerCase() === user.email.toLowerCase()
-      )
+  if (!meeting) {
+    return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
+  }
+  const isHost = meeting.hostId === user.id;
+  const isCoHost = (meeting.coHostEmails ?? []).some(
+    (c) => c.toLowerCase() === user.email.toLowerCase()
   );
-  if (meeting && !isHost && !isCoHost) {
+  if (!isHost && !isCoHost) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -50,19 +50,45 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
+  const rawText = await request.text();
   const blocked = await guardApiRequest(request, {
     bucket: "waiting-room",
     maxRequests: 25,
     windowMs: 60_000,
+    rawBody: rawText,
   });
   if (blocked) return blocked;
 
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
-  const body = (await request.json()) as { name?: string; entryId?: string };
-  const name = (body.name ?? "").trim().slice(0, 64) || "Guest";
-  const id = body.entryId?.trim() || crypto.randomUUID();
+  const meeting = await db.findMeetingByRoomCode(clean);
+  if (!meeting) {
+    return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
+  }
+  if (meeting.endedAt) {
+    return NextResponse.json(
+      { error: "This meeting has ended.", code: "MEETING_ENDED" },
+      { status: 410 }
+    );
+  }
+  if (!meeting.waitingRoom && !meeting.locked) {
+    return NextResponse.json(
+      { error: "This meeting does not require waiting-room admission." },
+      { status: 400 }
+    );
+  }
 
+  let body: { name?: unknown };
+  try {
+    body = JSON.parse(rawText) as { name?: unknown };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+  const name =
+    (typeof body.name === "string" ? body.name.trim().slice(0, 64) : "") || "Guest";
+
+  // Entry ids are always generated server-side and returned to the requester.
+  const id = crypto.randomUUID();
   const entry = await db.upsertWaitingEntry(clean, id, name);
   return NextResponse.json({ entry });
 }
@@ -72,6 +98,15 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
+  const rawText = await request.text();
+  const blocked = await guardApiRequest(request, {
+    bucket: "waiting-room-host",
+    maxRequests: 120,
+    windowMs: 60_000,
+    rawBody: rawText,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -80,24 +115,29 @@ export async function PATCH(
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
   const meeting = await db.findMeetingByRoomCode(clean);
-  const isHost = Boolean(meeting && meeting.hostId === user.id);
-  const isCoHost = Boolean(
-    meeting &&
-      (meeting.coHostEmails ?? []).some(
-        (c) => c.toLowerCase() === user.email.toLowerCase()
-      )
+  if (!meeting) {
+    return NextResponse.json({ error: "Meeting not found." }, { status: 404 });
+  }
+  const isHost = meeting.hostId === user.id;
+  const isCoHost = (meeting.coHostEmails ?? []).some(
+    (c) => c.toLowerCase() === user.email.toLowerCase()
   );
-  if (meeting && !isHost && !isCoHost) {
+  if (!isHost && !isCoHost) {
     return NextResponse.json(
       { error: "Only the host or co-host can admit guests." },
       { status: 403 }
     );
   }
 
-  const body = (await request.json()) as {
-    entryId?: string;
-    status?: "admitted" | "denied";
-  };
+  let body: { entryId?: string; status?: "admitted" | "denied" };
+  try {
+    body = JSON.parse(rawText) as {
+      entryId?: string;
+      status?: "admitted" | "denied";
+    };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
 
   if (!body.entryId || (body.status !== "admitted" && body.status !== "denied")) {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });

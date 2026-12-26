@@ -1,11 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { db, type MeetingRecurrence } from "@/lib/store";
-import { sanitizeRoomCode } from "@/lib/utils";
+import { sanitizeRoomCode, validatePasscode } from "@/lib/utils";
 import { hashToken } from "@/lib/auth/crypto";
 import { guardApiRequest } from "@/lib/security/guard";
+import { deleteLiveKitRoom } from "@/lib/livekit-admin";
 
 export const runtime = "nodejs";
+
+const VALID_RECURRENCES = new Set<MeetingRecurrence>([
+  "none",
+  "daily",
+  "weekly",
+  "monthly",
+]);
 
 export async function GET(
   _request: NextRequest,
@@ -97,7 +105,12 @@ export async function PATCH(
   if (body.durationMinutes !== undefined)
     patch.durationMinutes = Math.max(15, Math.min(480, Number(body.durationMinutes) || 60));
   if (body.timezone !== undefined) patch.timezone = body.timezone.slice(0, 64);
-  if (body.recurrence !== undefined) patch.recurrence = body.recurrence;
+  if (body.recurrence !== undefined) {
+    if (!VALID_RECURRENCES.has(body.recurrence)) {
+      return NextResponse.json({ error: "Invalid meeting recurrence." }, { status: 400 });
+    }
+    patch.recurrence = body.recurrence;
+  }
   if (body.waitingRoom !== undefined) patch.waitingRoom = Boolean(body.waitingRoom);
   if (body.locked !== undefined) patch.locked = Boolean(body.locked);
   if (body.screenShareLocked !== undefined)
@@ -108,20 +121,53 @@ export async function PATCH(
     patch.allowFileSharing = Boolean(body.allowFileSharing);
   if (body.allowPolls !== undefined) patch.allowPolls = Boolean(body.allowPolls);
   if (body.coHostEmails !== undefined && isHost) {
+    if (!Array.isArray(body.coHostEmails)) {
+      return NextResponse.json({ error: "Invalid co-host list." }, { status: 400 });
+    }
     patch.coHostEmails = Array.from(
       new Set(
         body.coHostEmails
-          .map((e) => e.trim().toLowerCase())
+          .map((e) => String(e).trim().toLowerCase())
           .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
       )
-    );
+    ).slice(0, 50);
   }
   if (body.passcode !== undefined && isHost) {
-    patch.passcodeHash = body.passcode?.trim() ? hashToken(body.passcode.trim()) : null;
+    const nextPasscode = typeof body.passcode === "string" ? body.passcode.trim() : "";
+    if (nextPasscode) {
+      const passcodeError = validatePasscode(nextPasscode);
+      if (passcodeError) {
+        return NextResponse.json({ error: passcodeError }, { status: 400 });
+      }
+      patch.passcodeHash = hashToken(nextPasscode);
+    } else {
+      patch.passcodeHash = null;
+    }
   }
-  if (body.endedAt !== undefined) patch.endedAt = body.endedAt;
+  if (body.endedAt !== undefined) {
+    if (!isHost) {
+      return NextResponse.json(
+        { error: "Only the primary host can change the meeting ended state." },
+        { status: 403 }
+      );
+    }
+    if (body.endedAt === null) {
+      patch.endedAt = null;
+    } else if (
+      typeof body.endedAt === "string" &&
+      !Number.isNaN(Date.parse(body.endedAt))
+    ) {
+      patch.endedAt = new Date(body.endedAt).toISOString();
+    } else {
+      return NextResponse.json({ error: "Invalid meeting end timestamp." }, { status: 400 });
+    }
+  }
 
   const updated = await db.updateMeeting(clean, patch);
+  if (patch.endedAt) {
+    await db.deleteWaitingEntries(clean);
+    await deleteLiveKitRoom(clean);
+  }
 
   await db.logActivity({
     userId: user.id,
@@ -151,6 +197,8 @@ export async function DELETE(
   }
 
   await db.deleteMeeting(meeting.id, user.id);
+  await db.deleteWaitingEntries(clean);
+  await deleteLiveKitRoom(clean);
   await db.logActivity({
     userId: user.id,
     category: "meeting",

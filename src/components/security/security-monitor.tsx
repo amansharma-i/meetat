@@ -8,32 +8,45 @@ import type { SecurityEvent } from "@/lib/security/defense";
 export function SecurityMonitor() {
   const [events, setEvents] = useState<SecurityEvent[]>([]);
   const [forbidden, setForbidden] = useState(false);
+  const [resolved, setResolved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch("/api/security/events");
-      if (res.status === 403) {
+      if (res.status === 401 || res.status === 403) {
         setForbidden(true);
+        setResolved(true);
         return;
       }
-      if (res.ok) {
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
         setForbidden(false);
-        const data = await res.json();
-        setEvents(data.events || []);
+        setResolved(true);
+        setError(data.error || "Could not load security events.");
+        return;
       }
+      const data = await res.json().catch(() => ({}));
+      setForbidden(false);
+      setEvents(Array.isArray(data.events) ? data.events : []);
+      setResolved(true);
+    } catch {
+      setError("Network error while loading security events.");
+      setResolved(true);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  // Only admins receive security events; normal users don't see this panel.
-  if (forbidden) return null;
+  // Only admins receive security events; hide until we know the caller is one.
+  if (forbidden || !resolved) return null;
 
   return (
     <section className="rounded-[16px] glass-panel p-6 space-y-5">
@@ -54,9 +67,9 @@ export function SecurityMonitor() {
 
         <button
           type="button"
-          onClick={load}
+          onClick={() => void load()}
           disabled={loading}
-          className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] cursor-pointer"
+          className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} strokeWidth={1.6} />
           Refresh
@@ -67,7 +80,11 @@ export function SecurityMonitor() {
         <h3 className="text-[13px] font-medium text-studio-secondary">
           Recent security events ({events.length})
         </h3>
-        {events.length === 0 ? (
+        {error ? (
+          <p role="alert" className="mt-2 text-[13px] text-danger">
+            {error}
+          </p>
+        ) : events.length === 0 ? (
           <p className="mt-2 text-[13px] text-studio-muted">No security events recorded yet.</p>
         ) : (
           <div className="mt-2 max-h-[300px] divide-y divide-hairline overflow-y-auto rounded-[10px] bg-studio-deep/65 studio-scroll shadow-[inset_0_0_0_1px_rgba(237,241,247,0.07)]">

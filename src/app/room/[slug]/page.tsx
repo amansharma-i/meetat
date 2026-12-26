@@ -47,9 +47,9 @@ export default async function RoomPage({
     redirect(cleanTarget);
   }
 
-  let effectiveRole: "host" | "cohost" | "participant" = "participant";
   let effectiveMode: "meeting" | "webinar" =
     query.mode === "webinar" ? "webinar" : "meeting";
+  let effectiveRole: "host" | "cohost" | "participant" = "participant";
 
   if (meeting) {
     effectiveMode = meeting.mode;
@@ -61,8 +61,6 @@ export default async function RoomPage({
         )
     );
     effectiveRole = isHost ? "host" : isCoHost ? "cohost" : "participant";
-  } else if (currentUser && query.role === "host") {
-    effectiveRole = "host";
   }
 
   const initialPasscode = (query.passcode || query.pwd || "").trim();

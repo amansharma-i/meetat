@@ -56,16 +56,17 @@ import {
   type BoardStroke,
 } from "@/components/meeting/whiteboard-overlay";
 import { RoomToolsDrawer } from "@/components/meeting/room-tools-drawer";
-import type {
-  BreakoutRoom,
-  ChatMessage,
-  DataPayload,
-  DrawerTab,
-  PollItem,
-  QaItem,
-  RoomRole,
-  SummaryData,
-  TranscriptEntry,
+import {
+  sanitizeChatFileAttachment,
+  type BreakoutRoom,
+  type ChatMessage,
+  type DataPayload,
+  type DrawerTab,
+  type PollItem,
+  type QaItem,
+  type RoomRole,
+  type SummaryData,
+  type TranscriptEntry,
 } from "@/components/meeting/room-types";
 import {
   loadDevicePreferences,
@@ -106,6 +107,8 @@ type SessionInfo = {
   role: RoomRole;
   audioEnabled: boolean;
   videoEnabled: boolean;
+  passcode?: string;
+  waitingEntryId?: string;
   policy: MeetingPolicy | null;
 };
 
@@ -118,6 +121,52 @@ type FloatingReaction = {
 const PAGE_SIZE = 16;
 const REACTION_SYMBOLS = ["👏", "👍", "🔥", "❤️", "🎉", "😂"];
 const AVATAR_SWATCHES = ["#171d29", "#134e4a", "#1e3a5f", "#4c1d3d", "#3f3f46"];
+
+// Data-channel message kinds that only a host/co-host may broadcast.
+const MODERATOR_ONLY_DATA_TYPES = new Set<DataPayload["type"]>([
+  "lower_all_hands",
+  "wb_clear",
+  "host_transfer",
+  "cohost_update",
+  "mute_request",
+  "unmute_request",
+  "screen_lock",
+  "kick_notice",
+  "ban_notice",
+  "end_meeting",
+  "breakout_state",
+]);
+
+function participantRole(
+  participant?: { metadata?: string } | null
+): string | null {
+  if (!participant?.metadata) return null;
+  try {
+    const meta = JSON.parse(participant.metadata) as { role?: unknown };
+    return typeof meta.role === "string" ? meta.role : null;
+  } catch {
+    return null;
+  }
+}
+
+function participantIsModerator(participant?: {
+  metadata?: string;
+} | null): boolean {
+  const role = participantRole(participant);
+  return role === "host" || role === "cohost";
+}
+
+function participantEmail(participant?: { metadata?: string } | null): string | null {
+  if (!participant?.metadata) return null;
+  try {
+    const meta = JSON.parse(participant.metadata) as { email?: unknown };
+    return typeof meta.email === "string" && meta.email.trim()
+      ? meta.email.trim().toLowerCase()
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 function whiteboardColorFor(identity: string): string {
   let hash = 0;
@@ -166,6 +215,8 @@ function ParticipantVideoTile({
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const camTrackRef = useRef<Track | null>(null);
+  const micTrackRef = useRef<Track | null>(null);
   const [hasVideo, setHasVideo] = useState(false);
 
   const syncTracks = useCallback(() => {
@@ -176,9 +227,15 @@ function ParticipantVideoTile({
 
     if (videoRef.current) {
       if (isCamActive && camTrack) {
-        camTrack.attach(videoRef.current);
+        if (camTrackRef.current !== camTrack) {
+          camTrackRef.current?.detach();
+          camTrack.attach(videoRef.current);
+          camTrackRef.current = camTrack;
+        }
         videoRef.current.play().catch(() => {});
       } else {
+        camTrackRef.current?.detach();
+        camTrackRef.current = null;
         videoRef.current.srcObject = null;
       }
     }
@@ -187,9 +244,15 @@ function ParticipantVideoTile({
       const micPub = participant.getTrackPublication(Track.Source.Microphone);
       const micTrack = micPub?.track;
       if (micTrack && !micPub?.isMuted) {
-        micTrack.attach(audioRef.current);
+        if (micTrackRef.current !== micTrack) {
+          micTrackRef.current?.detach();
+          micTrack.attach(audioRef.current);
+          micTrackRef.current = micTrack;
+        }
         audioRef.current.play().catch(() => {});
       } else {
+        micTrackRef.current?.detach();
+        micTrackRef.current = null;
         audioRef.current.srcObject = null;
       }
     }
@@ -213,6 +276,10 @@ function ParticipantVideoTile({
         .off(ParticipantEvent.TrackUnmuted, handler)
         .off(ParticipantEvent.LocalTrackPublished, handler)
         .off(ParticipantEvent.LocalTrackUnpublished, handler);
+      camTrackRef.current?.detach();
+      camTrackRef.current = null;
+      micTrackRef.current?.detach();
+      micTrackRef.current = null;
     };
   }, [participant, syncTracks]);
 
@@ -405,6 +472,9 @@ export function MeetAtRoomClient({
   const [waitingState, setWaitingState] = useState<{
     entryId: string;
     payload: PreJoinPayload;
+    targetRoom: string;
+    parentRoom?: string;
+    waitingRoom: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -436,7 +506,7 @@ export function MeetAtRoomClient({
       targetRoom: string,
       payload: PreJoinPayload,
       opts?: { waitingEntryId?: string; parentRoom?: string }
-    ) => {
+    ): Promise<"joined" | "waiting" | "error"> => {
       setJoining(true);
       setError(null);
       setErrorCode(null);
@@ -455,25 +525,34 @@ export function MeetAtRoomClient({
             waitingEntryId: opts?.waitingEntryId,
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           if (data.code === "WAITING_ROOM_REQUIRED") {
-            const wRes = await fetch(`/api/meetings/${targetRoom}/waiting`, {
+            const waitingRoom = opts?.parentRoom || targetRoom;
+            const wRes = await fetch(`/api/meetings/${waitingRoom}/waiting`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ name: payload.name }),
             });
-            const wData = await wRes.json();
+            const wData = await wRes.json().catch(() => ({}));
             if (wRes.ok && wData.entry?.id) {
-              setWaitingState({ entryId: wData.entry.id, payload });
-              setJoining(false);
-              return;
+              setWaitingState({
+                entryId: wData.entry.id,
+                payload,
+                targetRoom,
+                parentRoom: opts?.parentRoom,
+                waitingRoom,
+              });
+              return "waiting";
             }
+            const wError = wData.error || data.error || "Unable to request waiting-room admission.";
+            setError(wError);
+            setErrorCode(wData.code || data.code || null);
+            return "error";
           }
           setError(data.error || "Unable to connect to the meeting.");
           setErrorCode(data.code || null);
-          setJoining(false);
-          return;
+          return "error";
         }
 
         setWaitingState(null);
@@ -490,10 +569,14 @@ export function MeetAtRoomClient({
             ? false
             : payload.audioEnabled,
           videoEnabled: payload.videoEnabled,
+          passcode: payload.passcode,
+          waitingEntryId: opts?.waitingEntryId,
           policy: data.meetingPolicy ?? null,
         });
+        return "joined";
       } catch {
         setError("Network error while requesting a meeting token.");
+        return "error";
       } finally {
         setJoining(false);
       }
@@ -508,19 +591,33 @@ export function MeetAtRoomClient({
 
   useEffect(() => {
     if (!waitingState) return;
+    let admissionInFlight = false;
     const timer = window.setInterval(async () => {
+      if (admissionInFlight) return;
       try {
         const res = await fetch(
-          `/api/meetings/${room}/waiting?entryId=${encodeURIComponent(waitingState.entryId)}`
+          `/api/meetings/${waitingState.waitingRoom}/waiting?entryId=${encodeURIComponent(
+            waitingState.entryId
+          )}`
         );
         if (!res.ok) return;
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (data.entry?.status === "admitted") {
+          admissionInFlight = true;
           window.clearInterval(timer);
           studioSound.play("join");
-          void requestTokenAndJoin(room, waitingState.payload, {
-            waitingEntryId: waitingState.entryId,
-          });
+          const outcome = await requestTokenAndJoin(
+            waitingState.targetRoom,
+            waitingState.payload,
+            {
+              waitingEntryId: waitingState.entryId,
+              parentRoom: waitingState.parentRoom,
+            }
+          );
+          if (outcome === "error") {
+            // Surface the token/network error on the pre-join lobby with a retry.
+            setWaitingState(null);
+          }
         } else if (data.entry?.status === "denied") {
           window.clearInterval(timer);
           setWaitingState(null);
@@ -531,7 +628,38 @@ export function MeetAtRoomClient({
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [waitingState, room, requestTokenAndJoin]);
+  }, [waitingState, requestTokenAndJoin]);
+
+  const handleSwitchRoom = useCallback(
+    (
+      targetRoomSlug: string,
+      media?: { audioEnabled: boolean; videoEnabled: boolean }
+    ) => {
+      if (!session) return;
+      void requestTokenAndJoin(
+        targetRoomSlug,
+        {
+          name: session.name,
+          passcode: session.passcode,
+          audioEnabled: media ? media.audioEnabled : session.audioEnabled,
+          videoEnabled: media ? media.videoEnabled : session.videoEnabled,
+          mode: "meeting",
+          role: session.role === "host" ? "host" : "participant",
+        },
+        {
+          parentRoom: session.parentRoom,
+          waitingEntryId: session.waitingEntryId,
+        }
+      );
+    },
+    [requestTokenAndJoin, session]
+  );
+
+  const handleLeave = useCallback(() => {
+    studioSound.play("leave");
+    setSession(null);
+    router.push("/");
+  }, [router]);
 
   if (waitingState) {
     return (
@@ -546,7 +674,7 @@ export function MeetAtRoomClient({
           <p className="mt-2 text-[14px] leading-[1.6] text-studio-secondary">
             Asking the host to admit{" "}
             <span className="text-studio-text">{waitingState.payload.name}</span> into{" "}
-            <span className="font-mono text-signal">{room}</span>. You will enter automatically once approved.
+            <span className="font-mono text-signal">{waitingState.waitingRoom}</span>. You will enter automatically once approved.
           </p>
           <button
             type="button"
@@ -582,24 +710,8 @@ export function MeetAtRoomClient({
     <ActiveMeetingRoom
       key={`${session.room}-${session.token.slice(-12)}`}
       session={session}
-      onSwitchRoom={(targetRoomSlug) => {
-        void requestTokenAndJoin(
-          targetRoomSlug,
-          {
-            name: session.name,
-            audioEnabled: session.audioEnabled,
-            videoEnabled: session.videoEnabled,
-            mode: "meeting",
-            role: session.role === "host" ? "host" : "participant",
-          },
-          { parentRoom: session.parentRoom }
-        );
-      }}
-      onLeave={() => {
-        studioSound.play("leave");
-        setSession(null);
-        router.push("/");
-      }}
+      onSwitchRoom={handleSwitchRoom}
+      onLeave={handleLeave}
     />
   );
 }
@@ -610,12 +722,28 @@ function ActiveMeetingRoom({
   onLeave,
 }: {
   session: SessionInfo;
-  onSwitchRoom: (targetRoomSlug: string) => void;
+  onSwitchRoom: (
+    targetRoomSlug: string,
+    media?: { audioEnabled: boolean; videoEnabled: boolean }
+  ) => void;
   onLeave: () => void;
 }) {
   const roomRef = useRef<Room | null>(null);
   const localRecorderRef = useRef<MediaRecorder | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const leaveTimersRef = useRef<number[]>([]);
+  const captionTimerRef = useRef<number | null>(null);
+  const onLeaveRef = useRef(onLeave);
+  onLeaveRef.current = onLeave;
+
+  const scheduleOnLeave = useCallback((ms: number) => {
+    const timer = window.setTimeout(() => {
+      leaveTimersRef.current = leaveTimersRef.current.filter((t) => t !== timer);
+      onLeaveRef.current();
+    }, ms);
+    leaveTimersRef.current.push(timer);
+  }, []);
 
   const [connectAttempt, setConnectAttempt] = useState(0);
   const [connected, setConnected] = useState(false);
@@ -722,6 +850,8 @@ function ActiveMeetingRoom({
   const [copied, setCopied] = useState(false);
 
   const canPublish = session.mode === "meeting" || isModerator;
+  const canPublishRef = useRef(canPublish);
+  canPublishRef.current = canPublish;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -818,6 +948,14 @@ function ActiveMeetingRoom({
         setConnectionError(null);
         setConnectionStatus("Connected");
         studioSound.play("join");
+        const existingCoHosts = new Set<string>();
+        lkRoom.remoteParticipants.forEach((p) => {
+          if (participantRole(p) === "cohost") existingCoHosts.add(p.identity);
+        });
+        if (existingCoHosts.size > 0) setCoHostIds(existingCoHosts);
+        if (participantRole(lkRoom.localParticipant)) {
+          setMyRole(participantRole(lkRoom.localParticipant) as RoomRole);
+        }
         bump();
       })
       .on(RoomEvent.Reconnecting, () => {
@@ -830,17 +968,27 @@ function ActiveMeetingRoom({
         }
       })
       .on(RoomEvent.Disconnected, () => {
-        if (!cancelled) {
-          setConnected(false);
-          setConnectionStatus("Disconnected");
-        }
+        if (cancelled) return;
+        setConnected(false);
+        setConnectionStatus("Disconnected");
+        setConnectionError(
+          "Disconnected from the meeting. Check your connection and try again."
+        );
       })
       .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
         if (cancelled) return;
+        if (participantRole(p) === "cohost") {
+          setCoHostIds((prev) => {
+            if (prev.has(p.identity)) return prev;
+            const next = new Set(prev);
+            next.add(p.identity);
+            return next;
+          });
+        }
         bump();
         notify(`${p.name || "Someone"} joined the room.`);
         if (strokesRef.current.length > 0) {
-          const snapshot = strokesRef.current.slice(-400);
+          const snapshot = strokesRef.current.slice(-1500);
           const encoded = new TextEncoder().encode(
             JSON.stringify({ type: "wb_snapshot", strokes: snapshot } as DataPayload)
           );
@@ -850,6 +998,7 @@ function ActiveMeetingRoom({
       .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
         if (cancelled) return;
         setPinnedId((prev) => (prev === p.identity ? null : prev));
+        setDmTargetId((prev) => (prev === p.identity ? null : prev));
         setWbPresence((prev) =>
           prev[p.identity]
             ? {
@@ -868,54 +1017,78 @@ function ActiveMeetingRoom({
       })
       .on(RoomEvent.TrackSubscribed, bump)
       .on(RoomEvent.TrackUnsubscribed, bump)
-      .on(RoomEvent.LocalTrackPublished, bump)
-      .on(RoomEvent.LocalTrackUnpublished, bump)
+      .on(RoomEvent.LocalTrackPublished, (pub) => {
+        bump();
+        if (pub.source === Track.Source.ScreenShare) setScreenOn(true);
+      })
+      .on(RoomEvent.LocalTrackUnpublished, (pub) => {
+        bump();
+        if (pub.source === Track.Source.ScreenShare) setScreenOn(false);
+      })
       .on(RoomEvent.TrackMuted, bump)
       .on(RoomEvent.TrackUnmuted, bump)
       .on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
         if (!cancelled) setActiveSpeakers(new Set(speakers.map((s) => s.identity)));
       })
-      .on(RoomEvent.DataReceived, (bytes: Uint8Array) => {
+      .on(RoomEvent.DataReceived, (bytes: Uint8Array, sender?: RemoteParticipant) => {
         if (cancelled) return;
         try {
           const decoded = JSON.parse(new TextDecoder().decode(bytes)) as DataPayload;
           const myId = lkRoom.localParticipant.identity;
+          const senderIsModerator = participantIsModerator(sender);
+          const senderId = sender?.identity;
+          const senderName = sender?.name || sender?.identity || "Participant";
+
+          // Privileged control messages are only honoured when they come over
+          // LiveKit from a participant whose signed token metadata is host/co-host.
+          if (
+            MODERATOR_ONLY_DATA_TYPES.has(decoded.type) &&
+            !senderIsModerator
+          ) {
+            return;
+          }
 
           switch (decoded.type) {
             case "chat": {
               if (decoded.targetId && decoded.targetId !== myId) return;
+              const safeFile = sanitizeChatFileAttachment(decoded.file);
+              const fileDiscarded = Boolean(decoded.file) && !safeFile;
               setMessages((prev) => [
                 ...prev,
                 {
-                  id: decoded.id,
-                  sender: decoded.sender,
-                  senderId: decoded.senderId,
+                  id: typeof decoded.id === "string" ? decoded.id : crypto.randomUUID(),
+                  sender: senderName,
+                  senderId: senderId || decoded.senderId,
                   targetId: decoded.targetId,
                   targetName: decoded.targetName,
-                  text: decoded.text,
-                  timestamp: decoded.timestamp,
-                  file: decoded.file,
+                  text: typeof decoded.text === "string" ? decoded.text : "",
+                  timestamp: typeof decoded.timestamp === "number" ? decoded.timestamp : Date.now(),
+                  file: safeFile,
                 },
               ]);
               if (drawerRef.current !== "chat") setUnreadChat((c) => c + 1);
               studioSound.play(decoded.targetId ? "dm" : "message");
               if (decoded.targetId) {
-                notify(`Private message from ${decoded.sender}`);
+                notify(`Private message from ${senderName}`);
+              } else if (fileDiscarded) {
+                notify(`${senderName} sent an attachment that was blocked for safety.`);
               }
               break;
             }
-            case "hand":
+            case "hand": {
+              const handId = senderId || decoded.identity;
               setRaisedHands((prev) => {
                 const next = new Set(prev);
-                if (decoded.raised) next.add(decoded.identity);
-                else next.delete(decoded.identity);
+                if (decoded.raised) next.add(handId);
+                else next.delete(handId);
                 return next;
               });
               if (decoded.raised) {
                 studioSound.play("hand");
-                notify(`${decoded.sender} raised their hand`);
+                notify(`${senderName} raised their hand`);
               }
               break;
+            }
             case "lower_all_hands":
               setRaisedHands(new Set());
               setHandRaised(false);
@@ -924,7 +1097,7 @@ function ActiveMeetingRoom({
             case "reaction":
               setReactions((prev) => [
                 ...prev.slice(-8),
-                { id: decoded.id, sender: decoded.sender, symbol: decoded.symbol },
+                { id: decoded.id, sender: senderName, symbol: decoded.symbol },
               ]);
               studioSound.play("reaction");
               window.setTimeout(() => {
@@ -935,15 +1108,21 @@ function ActiveMeetingRoom({
               setStrokes((prev) => [...prev.slice(-1500), decoded.stroke]);
               break;
             case "wb_snapshot":
-              setStrokes((prev) => (prev.length === 0 ? decoded.strokes.slice(-1500) : prev));
+              setStrokes((prev) => {
+                if (prev.length === 0) return decoded.strokes.slice(-1500);
+                const existing = new Set(prev.map((s) => s.id));
+                const extra = decoded.strokes.filter((s) => !existing.has(s.id));
+                return [...extra, ...prev].slice(-1500);
+              });
               break;
             case "wb_clear":
               setStrokes([]);
               break;
-            case "wb_presence":
+            case "wb_presence": {
+              const presenceId = senderId || decoded.identity;
               setWbPresence((prev) => ({
                 ...prev,
-                [decoded.identity]: {
+                [presenceId]: {
                   name: decoded.name,
                   color: decoded.color,
                   active: decoded.active,
@@ -951,7 +1130,9 @@ function ActiveMeetingRoom({
                 },
               }));
               break;
+            }
             case "host_transfer":
+              if (senderId && decoded.fromId !== senderId) break;
               setCoHostIds((prev) => {
                 if (!prev.has(decoded.toId)) return prev;
                 const next = new Set(prev);
@@ -968,40 +1149,71 @@ function ActiveMeetingRoom({
                 setMyRole("participant");
               }
               break;
-            case "caption":
+            case "caption": {
+              const timestamp =
+                typeof decoded.timestamp === "number" ? decoded.timestamp : Date.now();
               setTranscript((prev) => [
                 ...prev.slice(-400),
-                { speaker: decoded.sender, text: decoded.text, timestamp: decoded.timestamp },
+                { speaker: senderName, text: decoded.text, timestamp },
               ]);
-              setActiveCaption({ speaker: decoded.sender, text: decoded.text });
+              setActiveCaption({ speaker: senderName, text: decoded.text });
+              if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+              captionTimerRef.current = window.setTimeout(() => {
+                setActiveCaption(null);
+                captionTimerRef.current = null;
+              }, 7000);
               break;
-            case "rename":
-              setNameOverrides((prev) => ({ ...prev, [decoded.identity]: decoded.newName }));
-              if (decoded.avatarColor) {
-                setAvatarColors((prev) => ({ ...prev, [decoded.identity]: decoded.avatarColor! }));
+            }
+            case "rename": {
+              const renameId = senderId || decoded.identity;
+              const nextName = typeof decoded.newName === "string" ? decoded.newName.trim().slice(0, 64) : "";
+              if (!nextName) break;
+              setNameOverrides((prev) => ({ ...prev, [renameId]: nextName }));
+              if (
+                typeof decoded.avatarColor === "string" &&
+                /^#[0-9a-f]{3,8}$/i.test(decoded.avatarColor)
+              ) {
+                setAvatarColors((prev) => ({ ...prev, [renameId]: decoded.avatarColor! }));
               }
-              if (decoded.avatarUrl) {
-                setAvatarUrlOverrides((prev) => ({ ...prev, [decoded.identity]: decoded.avatarUrl! }));
+              if (typeof decoded.avatarUrl === "string" && /^https:\/\//i.test(decoded.avatarUrl)) {
+                setAvatarUrlOverrides((prev) => ({ ...prev, [renameId]: decoded.avatarUrl! }));
               }
-              if (decoded.overlay) {
+              if (
+                typeof decoded.overlay === "string" &&
+                ["none", "vignette", "studio-frame", "spotlight", "letterbox"].includes(
+                  decoded.overlay
+                )
+              ) {
                 setOverlayOverrides((prev) => ({
                   ...prev,
-                  [decoded.identity]: decoded.overlay as VideoOverlayId,
+                  [renameId]: decoded.overlay as VideoOverlayId,
                 }));
               }
-              if (decoded.virtualBg) {
+              if (
+                typeof decoded.virtualBg === "string" &&
+                VIRTUAL_BACKGROUNDS.some((bg) => bg.id === decoded.virtualBg)
+              ) {
                 setBgOverrides((prev) => ({
                   ...prev,
-                  [decoded.identity]: decoded.virtualBg as VirtualBackgroundId,
+                  [renameId]: decoded.virtualBg as VirtualBackgroundId,
                 }));
               }
               break;
+            }
             case "poll_create":
+              if (
+                !decoded.poll ||
+                typeof decoded.poll.question !== "string" ||
+                !Array.isArray(decoded.poll.options)
+              ) {
+                break;
+              }
               setPolls((prev) => [decoded.poll, ...prev]);
               studioSound.play("poll");
               notify(`New poll: ${decoded.poll.question}`);
               break;
-            case "poll_vote":
+            case "poll_vote": {
+              const voterId = senderId || decoded.voterId;
               setPolls((prev) =>
                 prev.map((poll) =>
                   poll.id !== decoded.pollId
@@ -1009,38 +1221,42 @@ function ActiveMeetingRoom({
                     : {
                         ...poll,
                         options: poll.options.map((o) => {
-                          const without = o.votes.filter((v) => v !== decoded.voterId);
+                          const without = o.votes.filter((v) => v !== voterId);
                           return o.id === decoded.optionId
-                            ? { ...o, votes: [...without, decoded.voterId] }
+                            ? { ...o, votes: [...without, voterId] }
                             : { ...o, votes: without };
                         }),
                       }
                 )
               );
               break;
+            }
             case "poll_close":
               setPolls((prev) =>
                 prev.map((poll) => (poll.id === decoded.pollId ? { ...poll, closed: true } : poll))
               );
               break;
             case "qa_create":
+              if (!decoded.item || typeof decoded.item.text !== "string") break;
               setQaItems((prev) => [decoded.item, ...prev]);
               studioSound.play("qa");
               break;
-            case "qa_upvote":
+            case "qa_upvote": {
+              const voterId = senderId || decoded.voterId;
               setQaItems((prev) =>
                 prev.map((q) =>
                   q.id !== decoded.id
                     ? q
                     : {
                         ...q,
-                        upvotes: q.upvotes.includes(decoded.voterId)
-                          ? q.upvotes.filter((v) => v !== decoded.voterId)
-                          : [...q.upvotes, decoded.voterId],
+                        upvotes: q.upvotes.includes(voterId)
+                          ? q.upvotes.filter((v) => v !== voterId)
+                          : [...q.upvotes, voterId],
                       }
                 )
               );
               break;
+            }
             case "qa_answer":
               setQaItems((prev) =>
                 prev.map((q) => (q.id === decoded.id ? { ...q, answered: !q.answered } : q))
@@ -1051,7 +1267,7 @@ function ActiveMeetingRoom({
               break;
             case "sound_fx":
               studioSound.play(decoded.sound);
-              notify(`${decoded.sender} played ${decoded.sound}`);
+              notify(`${senderName} played ${decoded.sound}`);
               break;
             case "cohost_update":
               setCoHostIds((prev) => {
@@ -1075,12 +1291,12 @@ function ActiveMeetingRoom({
                 void lkRoom.localParticipant.setMicrophoneEnabled(false);
                 setMicOn(false);
                 studioSound.play("mute");
-                notify(`${decoded.from} muted your microphone.`);
+                notify(`${senderName} muted your microphone.`);
               }
               break;
             case "unmute_request":
               if (!decoded.targetId || decoded.targetId === myId) {
-                setUnmutePromptFrom(decoded.from);
+                setUnmutePromptFrom(senderName);
                 studioSound.play("notification");
               }
               break;
@@ -1088,36 +1304,39 @@ function ActiveMeetingRoom({
               setScreenShareLocked(decoded.locked);
               notify(
                 decoded.locked
-                  ? `${decoded.from} locked screen sharing.`
-                  : `${decoded.from} unlocked screen sharing.`
+                  ? `${senderName} locked screen sharing.`
+                  : `${senderName} unlocked screen sharing.`
               );
               break;
             case "kick_notice":
               if (decoded.targetId === myId) {
-                notify(`${decoded.from} removed you from the meeting.`);
-                window.setTimeout(onLeave, 700);
+                notify(`${senderName} removed you from the meeting.`);
+                scheduleOnLeave(700);
               }
               break;
             case "ban_notice":
               if (decoded.targetId === myId) {
-                notify(`${decoded.from} banned you from this meeting.`);
-                window.setTimeout(onLeave, 700);
+                notify(`${senderName} banned you from this meeting.`);
+                scheduleOnLeave(700);
               }
               break;
             case "end_meeting":
-              notify(`${decoded.from} ended the meeting.`);
-              window.setTimeout(onLeave, 900);
+              notify(`${senderName} ended the meeting.`);
+              scheduleOnLeave(900);
               break;
             case "breakout_state":
+              if (!Array.isArray(decoded.rooms)) break;
               setBreakoutRooms(decoded.rooms);
-              setBreakoutOpen(decoded.open);
+              setBreakoutOpen(Boolean(decoded.open));
               if (decoded.announcement) {
                 studioSound.play("breakout");
                 notify(`Breakout broadcast: ${decoded.announcement}`);
               }
               break;
             case "notes_sync":
-              setNotes(decoded.notes);
+              if (typeof decoded.notes === "string") {
+                setNotes(decoded.notes.slice(0, 20_000));
+              }
               break;
           }
         } catch {
@@ -1146,7 +1365,7 @@ function ActiveMeetingRoom({
 
       // Decouple camera/mic errors so missing hardware never fakes a server failure.
       // Publish sequentially only while still connected to avoid LiveKit track resolver races.
-      if (canPublish && lkRoom.state === "connected") {
+      if (canPublishRef.current && lkRoom.state === "connected") {
         if (session.audioEnabled) {
           try {
             await lkRoom.localParticipant.setMicrophoneEnabled(true);
@@ -1182,12 +1401,14 @@ function ActiveMeetingRoom({
     return () => {
       cancelled = true;
       window.clearTimeout(connectTimer);
+      for (const timer of leaveTimersRef.current) window.clearTimeout(timer);
+      leaveTimersRef.current = [];
       if (lkRoom.state !== "disconnected") {
         lkRoom.disconnect().catch(() => {});
       }
       roomRef.current = null;
     };
-  }, [session, canPublish, connectAttempt, notify, onLeave]);
+  }, [session, connectAttempt, notify, scheduleOnLeave]);
 
   useEffect(() => {
     if (!connected) return;
@@ -1248,9 +1469,12 @@ function ActiveMeetingRoom({
       onresult: (ev: {
         results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
       }) => void;
+      onend: (() => void) | null;
+      onerror: (() => void) | null;
       start: () => void;
       stop: () => void;
     };
+    let stopped = false;
     rec.continuous = true;
     rec.interimResults = false;
     rec.lang = "en-US";
@@ -1262,7 +1486,25 @@ function ActiveMeetingRoom({
       const timestamp = Date.now();
       setTranscript((prev) => [...prev.slice(-400), { speaker: localName, text, timestamp }]);
       setActiveCaption({ speaker: localName, text });
+      if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+      captionTimerRef.current = window.setTimeout(() => {
+        setActiveCaption(null);
+        captionTimerRef.current = null;
+      }, 7000);
       void publishDataPayload({ type: "caption", sender: localName, text, timestamp });
+    };
+    rec.onend = () => {
+      // Chrome/Edge continuous recognition frequently ends after silence; restart
+      // while captions are still enabled so transcription doesn't silently stop.
+      if (stopped) return;
+      try {
+        rec.start();
+      } catch {
+        // Ignore transient restart races.
+      }
+    };
+    rec.onerror = () => {
+      // Transient network/no-speech errors are followed by onend and restart.
     };
     try {
       rec.start();
@@ -1270,6 +1512,11 @@ function ActiveMeetingRoom({
       // Ignore already started.
     }
     return () => {
+      stopped = true;
+      if (captionTimerRef.current) {
+        window.clearTimeout(captionTimerRef.current);
+        captionTimerRef.current = null;
+      }
       try {
         rec.stop();
       } catch {
@@ -1426,11 +1673,18 @@ function ActiveMeetingRoom({
   // Free Local Recording via browser MediaRecorder
   const toggleLocalRecording = useCallback(async () => {
     setRecordMenuOpen(false);
-    if (localRecording && localRecorderRef.current) {
-      localRecorderRef.current.stop();
+    const current = localRecorderRef.current;
+    if (localRecording || current) {
+      if (current && current.state !== "inactive") {
+        try {
+          current.stop();
+        } catch {
+          // Recorder already stopped; state is reset below.
+        }
+        studioSound.play("record-off");
+        notify("Local recording saved to your computer.");
+      }
       setLocalRecording(false);
-      studioSound.play("record-off");
-      notify("Local recording saved to your computer.");
       return;
     }
     try {
@@ -1439,13 +1693,28 @@ function ActiveMeetingRoom({
         audio: true,
       });
       recordedChunksRef.current = [];
-      const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
+      const mimeType =
+        typeof MediaRecorder.isTypeSupported === "function" &&
+        MediaRecorder.isTypeSupported("video/webm")
+          ? "video/webm"
+          : "";
+      const rec = new MediaRecorder(
+        stream,
+        mimeType ? { mimeType } : undefined
+      );
+      localStreamRef.current = stream;
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
       };
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recordedChunksRef.current, { type: "video/webm" });
+        if (localStreamRef.current === stream) localStreamRef.current = null;
+        if (localRecorderRef.current === rec) localRecorderRef.current = null;
+        setLocalRecording(false);
+        const chunks = recordedChunksRef.current;
+        recordedChunksRef.current = [];
+        if (chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: rec.mimeType || "video/webm" });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
@@ -1453,6 +1722,16 @@ function ActiveMeetingRoom({
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 2000);
       };
+      const videoTrack = stream.getVideoTracks()[0];
+      videoTrack?.addEventListener("ended", () => {
+        if (rec.state !== "inactive") {
+          try {
+            rec.stop();
+          } catch {
+            // Ignore stop race.
+          }
+        }
+      });
       rec.start();
       localRecorderRef.current = rec;
       setLocalRecording(true);
@@ -1463,6 +1742,27 @@ function ActiveMeetingRoom({
     }
   }, [localRecording, session.room, notify]);
 
+  // Stop any active local capture when leaving/unmounting the room.
+  useEffect(() => {
+    return () => {
+      const rec = localRecorderRef.current;
+      if (rec) {
+        rec.onstop = null;
+        if (rec.state !== "inactive") {
+          try {
+            rec.stop();
+          } catch {
+            // Ignore stop race during teardown.
+          }
+        }
+      }
+      localRecorderRef.current = null;
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+      if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+    };
+  }, []);
+
   const toggleCloudRecording = useCallback(async () => {
     setRecordMenuOpen(false);
     const res = await fetch(`/api/meetings/${session.room}/recording`, {
@@ -1470,7 +1770,7 @@ function ActiveMeetingRoom({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: cloudRecording ? "stop" : "start", egressId }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       notify(data.error || "Could not toggle cloud recording.");
       return;
@@ -1493,13 +1793,15 @@ function ActiveMeetingRoom({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ room: session.room, transcript }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         notify(data.error || "Could not generate AI summary.");
         return;
       }
       setSummary(data.summary);
       studioSound.play("notification");
+    } catch {
+      notify("Network error while generating AI summary.");
     } finally {
       setSummaryLoading(false);
     }
@@ -1599,8 +1901,19 @@ function ActiveMeetingRoom({
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) {
+      if (settingsOpen || leaveOpen || summary) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable ||
+        target?.closest('[role="dialog"]') ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey
+      ) {
         return;
       }
       const key = e.key.toLowerCase();
@@ -1618,7 +1931,7 @@ function ActiveMeetingRoom({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleMic, toggleCam, toggleScreen, toggleHand]);
+  }, [toggleMic, toggleCam, toggleScreen, toggleHand, settingsOpen, leaveOpen, summary]);
 
   const totalPages = Math.max(1, Math.ceil(participants.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -1775,12 +2088,18 @@ function ActiveMeetingRoom({
     } catch {
       // Ignore invalid metadata.
     }
-    await callHostApi({
+    const res = await callHostApi({
       action: "transfer_host",
       identity: transferTarget.identity,
       name: targetName,
       email: targetEmail,
-    }).catch(() => {});
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      const data = res ? await res.json().catch(() => ({})) : {};
+      notify(data.error || "Could not transfer host controls.");
+      setLeaveStep("menu");
+      return;
+    }
     await publishDataPayload({
       type: "host_transfer",
       fromId: localIdentity,
@@ -1797,15 +2116,21 @@ function ActiveMeetingRoom({
     publishDataPayload,
     localIdentity,
     localName,
+    notify,
     onLeave,
   ]);
 
   const confirmEndMeeting = useCallback(async () => {
+    const res = await callHostApi({ action: "end_meeting" }).catch(() => null);
+    if (!res || !res.ok) {
+      const data = res ? await res.json().catch(() => ({})) : {};
+      notify(data.error || "Could not end the meeting.");
+      return;
+    }
     await publishDataPayload({ type: "end_meeting", from: localName });
-    await callHostApi({ action: "end_meeting" }).catch(() => {});
     setLeaveOpen(false);
     onLeave();
-  }, [publishDataPayload, callHostApi, localName, onLeave]);
+  }, [publishDataPayload, callHostApi, localName, notify, onLeave]);
 
   return (
     <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-studio-deep text-studio-text">
@@ -2332,23 +2657,78 @@ function ActiveMeetingRoom({
               }
             }}
             onPromoteSpeaker={async (identity) => {
-              await callHostApi({ action: "promote", identity });
-              notify("Participant promoted to speaker.");
+              try {
+                const res = await callHostApi({ action: "promote", identity });
+                if (!res.ok) {
+                  const data = await res.json().catch(() => ({}));
+                  notify(data.error || "Could not promote participant.");
+                  return;
+                }
+                notify("Participant promoted to speaker.");
+              } catch {
+                notify("Network error while promoting participant.");
+              }
             }}
             onDemoteSpeaker={async (identity) => {
-              await callHostApi({ action: "demote", identity });
-              notify("Participant moved to listener.");
+              try {
+                const res = await callHostApi({ action: "demote", identity });
+                if (!res.ok) {
+                  const data = await res.json().catch(() => ({}));
+                  notify(data.error || "Could not move participant to listener.");
+                  return;
+                }
+                notify("Participant moved to listener.");
+              } catch {
+                notify("Network error while updating participant.");
+              }
             }}
             onToggleCoHost={async (identity) => {
+              const target = participants.find((p) => p.identity === identity);
+              const email = participantEmail(target);
+              if (!email) {
+                notify("Only participants signed in with an email can be made co-host.");
+                return;
+              }
               const next = !coHostIds.has(identity);
-              setCoHostIds((prev) => {
-                const c = new Set(prev);
-                if (next) c.add(identity);
-                else c.delete(identity);
-                return c;
-              });
-              await publishDataPayload({ type: "cohost_update", identity, isCoHost: next });
-              studioSound.play("cohost");
+              try {
+                const res = await callHostApi({
+                  action: next ? "add_cohost" : "remove_cohost",
+                  email,
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                  notify(data.error || "Could not update co-host permissions.");
+                  return;
+                }
+                setCoHostIds((prev) => {
+                  const c = new Set(prev);
+                  if (next) c.add(identity);
+                  else c.delete(identity);
+                  return c;
+                });
+                if (next) {
+                  // Add to local meeting.coHostEmails server-side update; notify peers.
+                  await publishDataPayload({
+                    type: "cohost_update",
+                    identity,
+                    isCoHost: true,
+                  });
+                } else {
+                  await publishDataPayload({
+                    type: "cohost_update",
+                    identity,
+                    isCoHost: false,
+                  });
+                }
+                studioSound.play("cohost");
+                notify(
+                  next
+                    ? `${nameOverrides[identity] || target?.name || "Participant"} is now a co-host.`
+                    : `${nameOverrides[identity] || target?.name || "Participant"} is no longer a co-host.`
+                );
+              } catch {
+                notify("Network error while updating co-host permissions.");
+              }
             }}
             onTogglePin={(identity) =>
               setPinnedId((prev) => (prev === identity ? null : identity))
