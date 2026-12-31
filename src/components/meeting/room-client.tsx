@@ -48,6 +48,7 @@ import { BrandMark } from "@/components/brand-mark";
 import { SoundToggle } from "@/components/sound-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserAvatar } from "@/components/user-avatar";
+import { VoiceWave } from "@/components/meeting/voice-wave";
 import { PreJoinLobby, type PreJoinPayload } from "@/components/meeting/prejoin-lobby";
 import {
   WhiteboardOverlay,
@@ -183,10 +184,38 @@ function getVideoPreset(res: VideoResolutionId) {
   return VideoPresets.h720;
 }
 
+function DockTip({
+  label,
+  shortcut,
+  children,
+}: {
+  label: string;
+  shortcut?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="group/tip relative inline-flex shrink-0 items-center justify-center">
+      {children}
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-[calc(100%+10px)] left-1/2 z-50 hidden -translate-x-1/2 translate-y-1.5 scale-95 items-center gap-1.5 whitespace-nowrap rounded-[8px] glass-panel-strong px-2.5 py-1 text-[11.5px] font-medium text-studio-text opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_0_0_1px_rgba(255,255,255,0.12)] transition-all duration-150 ease-out group-hover/tip:translate-y-0 group-hover/tip:scale-100 group-hover/tip:opacity-100 group-focus-within/tip:translate-y-0 group-focus-within/tip:scale-100 group-focus-within/tip:opacity-100 sm:inline-flex"
+      >
+        <span>{label}</span>
+        {shortcut && (
+          <kbd className="rounded-[4px] bg-studio-deep/80 px-1 py-0.5 font-mono text-[9.5px] leading-none text-studio-secondary shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]">
+            {shortcut}
+          </kbd>
+        )}
+      </span>
+    </div>
+  );
+}
+
 function ParticipantVideoTile({
   participant,
   isLocal,
   isSpeaking,
+  audioLevel = 0,
   handRaised,
   displayNameOverride,
   avatarColor,
@@ -202,6 +231,7 @@ function ParticipantVideoTile({
   participant: Participant;
   isLocal: boolean;
   isSpeaking: boolean;
+  audioLevel?: number;
   handRaised: boolean;
   displayNameOverride?: string;
   avatarColor?: string;
@@ -395,12 +425,11 @@ function ParticipantVideoTile({
         <div className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] bg-studio-deep/75 px-2.5 py-1 backdrop-blur-md shadow-[inset_0_0_0_1px_rgba(237,241,247,0.08)]">
           {micMuted ? (
             <MicOff className="h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={1.7} />
+          ) : isSpeaking ? (
+            <VoiceWave active level={audioLevel} size="sm" />
           ) : (
             <Mic
-              className={cn(
-                "h-3.5 w-3.5 shrink-0",
-                isSpeaking ? "text-signal" : "text-studio-secondary"
-              )}
+              className="h-3.5 w-3.5 shrink-0 text-studio-secondary"
               strokeWidth={1.7}
             />
           )}
@@ -771,6 +800,8 @@ function ActiveMeetingRoom({
     new Set()
   );
   const [localSpeaking, setLocalSpeaking] = useState(false);
+  const [localAudioLevel, setLocalAudioLevel] = useState(0);
+  const [remoteAudioLevels, setRemoteAudioLevels] = useState<Record<string, number>>({});
   const localAnalyserActiveRef = useRef(false);
 
   const [micOn, setMicOn] = useState(session.audioEnabled);
@@ -2028,6 +2059,7 @@ function ActiveMeetingRoom({
     if (!connected || !micOn || !localMicTrack || localMicTrack.readyState !== "live") {
       localAnalyserActiveRef.current = false;
       setLocalSpeaking(false);
+      setLocalAudioLevel(0);
       return;
     }
     const AudioCtx =
@@ -2063,6 +2095,8 @@ function ActiveMeetingRoom({
       let noiseFloor = 0.008;
       let lastVoiceAt = 0;
       let currentlySpeaking = false;
+      let smoothLevel = 0;
+      let lastReportedLevel = 0;
       localAnalyserActiveRef.current = true;
 
       // 25ms interval gives ~0-25ms attack and continues working in background tabs.
@@ -2086,20 +2120,38 @@ function ActiveMeetingRoom({
           noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
         }
 
+        // Normalize amplitude so quiet speech gives a low wave and loud speech gives a high wave.
+        const rawLevel = Math.min(1, Math.max(0, (rms - noiseFloor) * 6.8));
+        smoothLevel =
+          rawLevel > smoothLevel
+            ? rawLevel * 0.72 + smoothLevel * 0.28 // fast attack
+            : rawLevel * 0.28 + smoothLevel * 0.72; // gentle decay
+
         if (rms >= threshold) {
           lastVoiceAt = now;
           if (!currentlySpeaking) {
             currentlySpeaking = true;
             setLocalSpeaking(true);
           }
+          if (Math.abs(smoothLevel - lastReportedLevel) >= 0.04) {
+            lastReportedLevel = smoothLevel;
+            setLocalAudioLevel(smoothLevel);
+          }
         } else if (currentlySpeaking && now - lastVoiceAt > 320) {
           currentlySpeaking = false;
+          smoothLevel = 0;
+          lastReportedLevel = 0;
           setLocalSpeaking(false);
+          setLocalAudioLevel(0);
+        } else if (currentlySpeaking && Math.abs(smoothLevel - lastReportedLevel) >= 0.04) {
+          lastReportedLevel = smoothLevel;
+          setLocalAudioLevel(smoothLevel);
         }
       }, 25);
     } catch {
       localAnalyserActiveRef.current = false;
       setLocalSpeaking(false);
+      setLocalAudioLevel(0);
     }
 
     return () => {
@@ -2133,9 +2185,34 @@ function ActiveMeetingRoom({
     return merged;
   }, [remoteActiveSpeakers, localSpeaking, micOn, localSpeakerId]);
 
-  const activeSpeakerParticipants = useMemo(() => {
-    return participants.filter((p) => activeSpeakers.has(p.identity));
-  }, [participants, activeSpeakers]);
+  // Sample remote participant audio levels only while someone else is actively speaking.
+  useEffect(() => {
+    const lkRoom = roomRef.current;
+    if (!connected || !lkRoom || remoteActiveSpeakers.size === 0) {
+      setRemoteAudioLevels({});
+      return;
+    }
+    const tick = () => {
+      const next: Record<string, number> = {};
+      for (const p of lkRoom.remoteParticipants.values()) {
+        if (remoteActiveSpeakers.has(p.identity)) {
+          next[p.identity] = Math.min(1, Math.max(0.14, p.audioLevel * 2.2));
+        }
+      }
+      setRemoteAudioLevels(next);
+    };
+    tick();
+    const id = window.setInterval(tick, 90);
+    return () => window.clearInterval(id);
+  }, [connected, remoteActiveSpeakers]);
+
+  const audioLevels = useMemo(() => {
+    const merged: Record<string, number> = { ...remoteAudioLevels };
+    if (localSpeakerId) {
+      merged[localSpeakerId] = micOn && localSpeaking ? localAudioLevel : 0;
+    }
+    return merged;
+  }, [remoteAudioLevels, localSpeakerId, micOn, localSpeaking, localAudioLevel]);
 
   const screenSharePub = useMemo(() => {
     void participantsVersion;
@@ -2245,6 +2322,7 @@ function ActiveMeetingRoom({
         participant={p}
         isLocal={isLocal}
         isSpeaking={activeSpeakers.has(p.identity)}
+        audioLevel={audioLevels[p.identity] ?? 0}
         handRaised={raisedHands.has(p.identity)}
         displayNameOverride={isLocal ? localName : nameOverrides[p.identity]}
         avatarColor={isLocal ? myAvatarColor : avatarColors[p.identity]}
@@ -2597,52 +2675,6 @@ function ActiveMeetingRoom({
       {/* Main Stage + Right Tools Drawer */}
       <div className="relative flex flex-1 overflow-hidden">
         <main className="relative flex flex-1 flex-col overflow-hidden p-3 sm:p-4 studio-dot-grid">
-          {/* Floating Active-Speaker Avatar Pill (works across grid pages, screen share & whiteboard) */}
-          <AnimatePresence>
-            {activeSpeakerParticipants.length > 0 && !connectionError && (
-              <motion.div
-                initial={{ opacity: 0, y: -10, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -10, scale: 0.96 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                className="pointer-events-none fixed left-1/2 top-[68px] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full glass-panel-strong py-1.5 pl-2 pr-3.5 shadow-[inset_0_0_0_1px_var(--accent-signal-border),0_12px_32px_rgba(0,0,0,0.4)]"
-              >
-                <div className="flex -space-x-2">
-                  {activeSpeakerParticipants.slice(0, 3).map((sp) => {
-                    const isLocalSp = sp instanceof LocalParticipant;
-                    const spName = isLocalSp ? localName : nameOverrides[sp.identity] || sp.name || sp.identity;
-                    return (
-                      <UserAvatar
-                        key={sp.identity}
-                        name={spName}
-                        src={avatarUrls[sp.identity]}
-                        color={isLocalSp ? myAvatarColor : avatarColors[sp.identity]}
-                        size="xs"
-                        speaking
-                      />
-                    );
-                  })}
-                </div>
-                <span className="max-w-[200px] truncate text-[12px] font-medium text-studio-text">
-                  {(() => {
-                    const first = activeSpeakerParticipants[0];
-                    const isLocalFirst = first instanceof LocalParticipant;
-                    const firstName = isLocalFirst
-                      ? localName
-                      : nameOverrides[first.identity] || first.name || first.identity;
-                    return activeSpeakerParticipants.length > 1
-                      ? `${firstName} +${activeSpeakerParticipants.length - 1} speaking`
-                      : `${firstName} is speaking`;
-                  })()}
-                </span>
-                <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
-                  <span className="w-[2px] h-2 rounded-full bg-signal animate-pulse" />
-                  <span className="w-[2px] h-3 rounded-full bg-signal animate-pulse [animation-delay:120ms]" />
-                  <span className="w-[2px] h-1.5 rounded-full bg-signal animate-pulse [animation-delay:240ms]" />
-                </span>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {unmutePromptFrom && (
             <div className="mb-3 mx-auto flex flex-wrap items-center gap-3 rounded-[12px] glass-panel-strong px-4 py-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">
@@ -2845,6 +2877,7 @@ function ActiveMeetingRoom({
             avatarUrls={avatarUrls}
             avatarColors={avatarColors}
             activeSpeakers={activeSpeakers}
+            audioLevels={audioLevels}
             coHostIds={coHostIds}
             raisedHands={raisedHands}
             pinnedId={pinnedId}
@@ -3222,87 +3255,92 @@ function ActiveMeetingRoom({
           {/* Media Controls Group */}
           {canPublish && (
             <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-studio-deep/55 p-1">
-              <button
-                type="button"
-                onClick={() => void toggleMic()}
-                aria-label={micOn ? "Mute microphone" : "Unmute microphone"}
-                title="Microphone (M)"
-                className={cn(
-                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
-                  micOn
-                    ? "bg-studio-raised text-studio-text hover:bg-studio-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
-                    : "bg-danger text-white shadow-[0_4px_14px_rgba(229,72,77,0.4)]"
-                )}
-              >
-                {micOn ? <Mic className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <MicOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void toggleCam()}
-                aria-label={camOn ? "Turn off camera" : "Turn on camera"}
-                title="Camera (V)"
-                className={cn(
-                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
-                  camOn
-                    ? "bg-studio-raised text-studio-text hover:bg-studio-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
-                    : "bg-danger text-white shadow-[0_4px_14px_rgba(229,72,77,0.4)]"
-                )}
-              >
-                {camOn ? <Video className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <VideoOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
-              </button>
-
-              {showCameraSwitch && (
+              <DockTip label={micOn ? "Mute" : "Unmute"} shortcut="M">
                 <button
                   type="button"
-                  onClick={() => void switchCamera()}
-                  disabled={switchingCam}
-                  aria-label="Switch camera"
-                  title="Switch front / rear or alternate camera"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-[10px] text-studio-secondary transition-colors hover:bg-studio-raised hover:text-studio-text disabled:opacity-60 cursor-pointer"
+                  onClick={() => void toggleMic()}
+                  aria-label={micOn ? "Mute microphone" : "Unmute microphone"}
+                  className={cn(
+                    "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
+                    micOn
+                      ? "bg-studio-raised text-studio-text hover:bg-studio-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                      : "bg-danger text-white shadow-[0_4px_14px_rgba(229,72,77,0.4)]"
+                  )}
                 >
-                  <SwitchCamera
-                    className={cn("h-[18px] w-[18px]", switchingCam && "animate-pulse")}
-                    strokeWidth={1.8}
-                  />
+                  {micOn ? <Mic className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <MicOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
                 </button>
+              </DockTip>
+
+              <DockTip label={camOn ? "Stop camera" : "Start camera"} shortcut="V">
+                <button
+                  type="button"
+                  onClick={() => void toggleCam()}
+                  aria-label={camOn ? "Turn off camera" : "Turn on camera"}
+                  className={cn(
+                    "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
+                    camOn
+                      ? "bg-studio-raised text-studio-text hover:bg-studio-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                      : "bg-danger text-white shadow-[0_4px_14px_rgba(229,72,77,0.4)]"
+                  )}
+                >
+                  {camOn ? <Video className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <VideoOff className="h-[18px] w-[18px]" strokeWidth={1.8} />}
+                </button>
+              </DockTip>
+
+              {showCameraSwitch && (
+                <DockTip label="Switch camera">
+                  <button
+                    type="button"
+                    onClick={() => void switchCamera()}
+                    disabled={switchingCam}
+                    aria-label="Switch camera"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-[10px] text-studio-secondary transition-colors hover:bg-studio-raised hover:text-studio-text disabled:opacity-60 cursor-pointer"
+                  >
+                    <SwitchCamera
+                      className={cn("h-[18px] w-[18px]", switchingCam && "animate-pulse")}
+                      strokeWidth={1.8}
+                    />
+                  </button>
+                </DockTip>
               )}
 
-              <button
-                type="button"
-                onClick={() => void toggleScreen()}
-                aria-label="Share screen"
-                title="Share screen, window or tab (S)"
-                className={cn(
-                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
-                  screenOn
-                    ? "bg-signal text-studio-deep shadow-[0_4px_14px_rgba(45,212,191,0.35)]"
-                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
-                )}
-              >
-                <MonitorUp className="h-[18px] w-[18px]" strokeWidth={1.8} />
-              </button>
+              <DockTip label={screenOn ? "Stop sharing" : "Share screen"} shortcut="S">
+                <button
+                  type="button"
+                  onClick={() => void toggleScreen()}
+                  aria-label="Share screen"
+                  className={cn(
+                    "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-all cursor-pointer",
+                    screenOn
+                      ? "bg-signal text-studio-deep shadow-[0_4px_14px_rgba(45,212,191,0.35)]"
+                      : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                  )}
+                >
+                  <MonitorUp className="h-[18px] w-[18px]" strokeWidth={1.8} />
+                </button>
+              </DockTip>
             </div>
           )}
 
           {/* Collaboration & FX Group */}
           <div className="flex shrink-0 items-center gap-1 rounded-xl bg-studio-deep/40 p-1">
-            <button
-              type="button"
-              onClick={() => void toggleHand()}
-              aria-label="Raise hand"
-              title="Raise hand (H)"
-              className={cn(
-                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
-                handRaised
-                  ? "bg-amber text-studio-deep"
-                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
-              )}
-            >
-              <Hand className="h-[18px] w-[18px]" strokeWidth={1.75} />
-            </button>
+            <DockTip label={handRaised ? "Lower hand" : "Raise hand"} shortcut="H">
+              <button
+                type="button"
+                onClick={() => void toggleHand()}
+                aria-label="Raise hand"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  handRaised
+                    ? "bg-amber text-studio-deep"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <Hand className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+            </DockTip>
 
-            <div className="relative">
+            <DockTip label="Reactions">
               <button
                 type="button"
                 onClick={() => {
@@ -3311,7 +3349,6 @@ function ActiveMeetingRoom({
                   setShowReactionPicker((v) => !v);
                 }}
                 aria-label="Reactions"
-                title="Emoji Reactions"
                 className={cn(
                   "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
                   showReactionPicker
@@ -3321,9 +3358,9 @@ function ActiveMeetingRoom({
               >
                 <Smile className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </button>
-            </div>
+            </DockTip>
 
-            <div className="relative">
+            <DockTip label="Soundboard FX">
               <button
                 type="button"
                 onClick={() => {
@@ -3332,7 +3369,6 @@ function ActiveMeetingRoom({
                   setShowSoundboardPop((v) => !v);
                 }}
                 aria-label="Soundboard"
-                title="Soundboard FX"
                 className={cn(
                   "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
                   showSoundboardPop
@@ -3342,69 +3378,72 @@ function ActiveMeetingRoom({
               >
                 <Volume2 className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </button>
-            </div>
+            </DockTip>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowReactionPicker(false);
-                setShowSoundboardPop(false);
-                setRecordMenuOpen(false);
-                setWhiteboardOpen((v) => !v);
-              }}
-              aria-label="Whiteboard"
-              title="Collaborative Whiteboard"
-              className={cn(
-                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
-                whiteboardOpen
-                  ? "bg-signal-dim text-signal"
-                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
-              )}
-            >
-              <PenTool className="h-[18px] w-[18px]" strokeWidth={1.75} />
-            </button>
+            <DockTip label="Whiteboard">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReactionPicker(false);
+                  setShowSoundboardPop(false);
+                  setRecordMenuOpen(false);
+                  setWhiteboardOpen((v) => !v);
+                }}
+                aria-label="Whiteboard"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  whiteboardOpen
+                    ? "bg-signal-dim text-signal"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <PenTool className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+            </DockTip>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowReactionPicker(false);
-                setShowSoundboardPop(false);
-                setRecordMenuOpen(false);
-                setDrawer((d) => (d === "transcript" ? null : "transcript"));
-              }}
-              aria-label="Captions and Transcript"
-              title="Live Captions & Transcript"
-              className={cn(
-                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
-                captionsOn || drawer === "transcript"
-                  ? "bg-signal-dim text-signal"
-                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
-              )}
-            >
-              <Subtitles className="h-[18px] w-[18px]" strokeWidth={1.75} />
-            </button>
+            <DockTip label="Captions & Transcript">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReactionPicker(false);
+                  setShowSoundboardPop(false);
+                  setRecordMenuOpen(false);
+                  setDrawer((d) => (d === "transcript" ? null : "transcript"));
+                }}
+                aria-label="Captions and Transcript"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  captionsOn || drawer === "transcript"
+                    ? "bg-signal-dim text-signal"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <Subtitles className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+            </DockTip>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowReactionPicker(false);
-                setShowSoundboardPop(false);
-                setRecordMenuOpen(false);
-                setDrawer((d) => (d === "polls" ? null : "polls"));
-              }}
-              aria-label="Polls Q&A and Breakouts"
-              title="Polls, Q&A & Breakout Rooms"
-              className={cn(
-                "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
-                drawer === "polls" || drawer === "qa" || drawer === "breakout"
-                  ? "bg-signal-dim text-signal"
-                  : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
-              )}
-            >
-              <BarChart3 className="h-[18px] w-[18px]" strokeWidth={1.75} />
-            </button>
+            <DockTip label="Polls, Q&A & Breakouts">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReactionPicker(false);
+                  setShowSoundboardPop(false);
+                  setRecordMenuOpen(false);
+                  setDrawer((d) => (d === "polls" ? null : "polls"));
+                }}
+                aria-label="Polls Q&A and Breakouts"
+                className={cn(
+                  "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  drawer === "polls" || drawer === "qa" || drawer === "breakout"
+                    ? "bg-signal-dim text-signal"
+                    : "text-studio-secondary hover:bg-studio-raised hover:text-studio-text"
+                )}
+              >
+                <BarChart3 className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+            </DockTip>
 
-            <div className="relative">
+            <DockTip label="Record meeting">
               <button
                 type="button"
                 onClick={() => {
@@ -3413,7 +3452,6 @@ function ActiveMeetingRoom({
                   setRecordMenuOpen((v) => !v);
                 }}
                 aria-label="Recording options"
-                title="Record locally or to Backblaze B2"
                 className={cn(
                   "inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
                   cloudRecording || localRecording
@@ -3425,47 +3463,50 @@ function ActiveMeetingRoom({
                   className={cn("h-4 w-4", (cloudRecording || localRecording) && "fill-current animate-pulse")}
                 />
               </button>
-            </div>
+            </DockTip>
           </div>
 
           {/* Right Panel & Leave Group */}
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setShowReactionPicker(false);
-                setShowSoundboardPop(false);
-                setRecordMenuOpen(false);
-                setDrawer((prev) => {
-                  const next = prev === "chat" ? null : "chat";
-                  if (next === "chat") setUnreadChat(0);
-                  return next;
-                });
-              }}
-              aria-label="Chat"
-              title="Chat & DMs (C)"
-              className={cn(
-                "relative inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
-                drawer === "chat"
-                  ? "bg-signal-dim text-signal"
-                  : "bg-studio-raised/80 text-studio-secondary hover:text-studio-text"
-              )}
-            >
-              <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.75} />
-              {unreadChat > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-signal" />
-              )}
-            </button>
+            <DockTip label="Chat & DMs" shortcut="C">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReactionPicker(false);
+                  setShowSoundboardPop(false);
+                  setRecordMenuOpen(false);
+                  setDrawer((prev) => {
+                    const next = prev === "chat" ? null : "chat";
+                    if (next === "chat") setUnreadChat(0);
+                    return next;
+                  });
+                }}
+                aria-label="Chat"
+                className={cn(
+                  "relative inline-flex h-10 w-10 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+                  drawer === "chat"
+                    ? "bg-signal-dim text-signal"
+                    : "bg-studio-raised/80 text-studio-secondary hover:text-studio-text"
+                )}
+              >
+                <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                {unreadChat > 0 && (
+                  <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-signal" />
+                )}
+              </button>
+            </DockTip>
 
-            <button
-              type="button"
-              onClick={requestLeave}
-              aria-label="Leave meeting"
-              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-danger px-3.5 text-[13px] font-medium text-white shadow-[0_6px_20px_rgba(229,72,77,0.35)] hover:bg-[#d53c41] active:scale-[0.98] transition-all cursor-pointer sm:px-5"
-            >
-              <PhoneOff className="h-4 w-4" strokeWidth={1.9} />
-              <span className="hidden sm:inline">Leave</span>
-            </button>
+            <DockTip label={myRole === "host" ? "Leave or end meeting" : "Leave meeting"}>
+              <button
+                type="button"
+                onClick={requestLeave}
+                aria-label="Leave meeting"
+                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-danger px-3.5 text-[13px] font-medium text-white shadow-[0_6px_20px_rgba(229,72,77,0.35)] hover:bg-[#d53c41] active:scale-[0.98] transition-all cursor-pointer sm:px-5"
+              >
+                <PhoneOff className="h-4 w-4" strokeWidth={1.9} />
+                <span className="hidden sm:inline">Leave</span>
+              </button>
+            </DockTip>
           </div>
         </div>
       </footer>

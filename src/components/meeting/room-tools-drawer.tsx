@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { UserAvatar } from "@/components/user-avatar";
+import { VoiceWave } from "@/components/meeting/voice-wave";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 import { downloadTextFile } from "@/lib/video-effects";
@@ -106,6 +107,7 @@ export function RoomToolsDrawer({
   avatarUrls,
   avatarColors,
   activeSpeakers,
+  audioLevels = {},
   coHostIds,
   raisedHands,
   pinnedId,
@@ -174,6 +176,7 @@ export function RoomToolsDrawer({
   avatarUrls: Record<string, string>;
   avatarColors: Record<string, string>;
   activeSpeakers: Set<string>;
+  audioLevels?: Record<string, number>;
   coHostIds: Set<string>;
   raisedHands: Set<string>;
   pinnedId: string | null;
@@ -622,11 +625,12 @@ export function RoomToolsDrawer({
                           <p className="truncate text-[12.5px] font-medium text-studio-text">
                             {pName} {isLocal ? "(You)" : ""}
                           </p>
-                          {isSpeaking && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-signal/20 px-1.5 py-0.5 font-mono text-[9.5px] text-signal">
-                              <span className="h-1.5 w-1.5 rounded-full bg-signal animate-pulse" />
-                              Speaking
-                            </span>
+                          {isSpeaking && micOn && (
+                            <VoiceWave
+                              active
+                              level={audioLevels[p.identity] ?? 0}
+                              size="sm"
+                            />
                           )}
                         </div>
                         {(isPeerCoHost || (isLocal && role === "host")) && (
