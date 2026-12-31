@@ -119,14 +119,19 @@ export function PreJoinLobby({
         ctx = new AudioContext();
         const src = ctx.createMediaStreamSource(s);
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.15;
         src.connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
+        const data = new Uint8Array(analyser.fftSize);
         const tick = () => {
-          analyser.getByteFrequencyData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i++) sum += data[i];
-          setMicLevel(Math.min(1, sum / data.length / 160));
+          analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          setMicLevel(Math.min(1, rms * 5.2));
           raf = requestAnimationFrame(tick);
         };
         tick();

@@ -58,6 +58,7 @@ import type {
 
 type ClientRecordingRecord = RecordingRecord & {
   downloadUrl?: string | null;
+  syncedFromBucket?: boolean;
 };
 
 type PublicUser = {
@@ -1478,9 +1479,19 @@ export function DashboardClient({
                         <p className="mt-1 font-mono text-[12px] text-studio-muted">
                           {rec.roomCode} · {new Date(rec.createdAt).toLocaleString()}
                         </p>
-                        {(dur || sizeMb) && (
+                        {(dur || sizeMb || rec.storage === "b2") && (
                           <p className="mt-1 font-mono text-[11.5px] text-studio-secondary">
-                            {[dur, sizeMb].filter(Boolean).join(" · ")}
+                            {[
+                              dur,
+                              sizeMb,
+                              rec.syncedFromBucket
+                                ? "Synced from Backblaze B2"
+                                : rec.storage === "b2"
+                                ? "Backblaze B2"
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </p>
                         )}
                         {rec.status === "failed" && rec.error && (
@@ -1499,30 +1510,32 @@ export function DashboardClient({
                             Watch / Download
                           </a>
                         )}
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              const res = await fetch(
-                                `/api/recordings?id=${encodeURIComponent(rec.id)}`,
-                                { method: "DELETE" }
-                              );
-                              const data = await res.json().catch(() => ({}));
-                              if (!res.ok) {
-                                showToast(data.error || "Could not remove recording.");
-                                return;
+                        {!rec.syncedFromBucket && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await fetch(
+                                  `/api/recordings?id=${encodeURIComponent(rec.id)}`,
+                                  { method: "DELETE" }
+                                );
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  showToast(data.error || "Could not remove recording.");
+                                  return;
+                                }
+                                setRecordings((prev) => prev.filter((r) => r.id !== rec.id));
+                                showToast("Recording removed.");
+                              } catch {
+                                showToast("Network error while removing recording.");
                               }
-                              setRecordings((prev) => prev.filter((r) => r.id !== rec.id));
-                              showToast("Recording removed.");
-                            } catch {
-                              showToast("Network error while removing recording.");
-                            }
-                          }}
-                          className="glass-control inline-flex h-8 items-center gap-1 rounded-[7px] px-3 text-[12px] text-studio-muted hover:text-danger cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Remove
-                        </button>
+                            }}
+                            className="glass-control inline-flex h-8 items-center gap-1 rounded-[7px] px-3 text-[12px] text-studio-muted hover:text-danger cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Remove
+                          </button>
+                        )}
                       </div>
                     </div>
                     );

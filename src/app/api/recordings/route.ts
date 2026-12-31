@@ -1,11 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { db } from "@/lib/store";
-import {
-  createPresignedDownloadUrl,
-  getEgressClient,
-  mapEgressInfoToPatch,
-} from "@/lib/livekit-admin";
+import { loadUserRecordings } from "@/lib/recordings";
 import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
@@ -23,54 +19,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let recordings = await db.listRecordingsByHost(user.id);
-
-  // Reconcile up to 5 active recordings directly with LiveKit Egress so status
-  // still updates cleanly when webhooks aren't reachable (e.g. local/staging).
-  const active = recordings
-    .filter((r) => r.status === "recording" && r.egressId)
-    .slice(0, 5);
-  if (active.length > 0) {
-    const egress = getEgressClient();
-    if (egress) {
-      await Promise.all(
-        active.map(async (rec) => {
-          try {
-            const list = await egress.listEgress({
-              egressId: rec.egressId!,
-            });
-            const info = list[0];
-            if (!info) return;
-            const patch = mapEgressInfoToPatch(info);
-            if (patch.status !== rec.status || patch.url || patch.storageKey) {
-              await db.updateRecordingByEgressId(rec.egressId!, patch);
-            }
-          } catch {
-            // Keep existing status if LiveKit cannot be reached right now.
-          }
-        })
-      );
-      recordings = await db.listRecordingsByHost(user.id);
-    }
-  }
-
-  const enriched = recordings.map((r) => {
-    let downloadUrl: string | null = null;
-    if (r.status === "ready") {
-      if (r.storageKey) {
-        downloadUrl = createPresignedDownloadUrl(r.storageKey, 3600);
-      }
-      if (!downloadUrl && r.url && /^https:\/\//i.test(r.url)) {
-        downloadUrl = r.url;
-      }
-    }
-    return {
-      ...r,
-      downloadUrl,
-    };
+  const recordings = await loadUserRecordings(user, {
+    reconcileEgress: true,
+    includeBucket: true,
   });
 
-  return NextResponse.json({ recordings: enriched });
+  return NextResponse.json({ recordings });
 }
 
 export async function DELETE(request: NextRequest) {

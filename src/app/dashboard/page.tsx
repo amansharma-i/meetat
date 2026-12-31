@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/session";
 import { db, serializeMeetingForUser } from "@/lib/store";
-import { createPresignedDownloadUrl } from "@/lib/livekit-admin";
+import { loadUserRecordings } from "@/lib/recordings";
 import { DashboardClient } from "@/components/dashboard/dashboard-client";
 
 export const metadata = {
@@ -15,28 +15,16 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const [rawMeetings, rawRecordings, summaries, notifications, activityLogs] =
+  const [rawMeetings, recordings, summaries, notifications, activityLogs] =
     await Promise.all([
       db.listMeetingsByHostOrCoHost(user.id, user.email),
-      db.listRecordingsByHost(user.id),
+      loadUserRecordings(user, { reconcileEgress: true, includeBucket: true }),
       db.listSummariesByHost(user.id),
       db.listNotificationsByUser(user.id),
       db.listActivityByUser(user.id),
     ]);
 
   const meetings = rawMeetings.map((m) => serializeMeetingForUser(m, user.id));
-  const recordings = rawRecordings.map((r) => {
-    let downloadUrl: string | null = null;
-    if (r.status === "ready") {
-      if (r.storageKey) {
-        downloadUrl = createPresignedDownloadUrl(r.storageKey, 3600);
-      }
-      if (!downloadUrl && r.url && /^https:\/\//i.test(r.url)) {
-        downloadUrl = r.url;
-      }
-    }
-    return { ...r, downloadUrl };
-  });
 
   return (
     <DashboardClient

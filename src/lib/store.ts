@@ -667,6 +667,27 @@ export const db = {
       .toArray();
   },
 
+  async listRecordingsForUser(
+    hostId: string,
+    roomCodes: string[]
+  ): Promise<RecordingRecord[]> {
+    const recordings = await col<RecordingRecord>("recordings");
+    const filter: Filter<RecordingRecord> =
+      roomCodes.length > 0
+        ? { $or: [{ hostId }, { roomCode: { $in: roomCodes } }] }
+        : { hostId };
+    return recordings.find(filter, NO_ID).sort({ createdAt: -1 }).toArray();
+  },
+
+  async findExistingMeetingRoomCodes(roomCodes: string[]): Promise<Set<string>> {
+    if (roomCodes.length === 0) return new Set();
+    const meetings = await col<MeetingRecord>("meetings");
+    const docs = await meetings
+      .find({ roomCode: { $in: roomCodes } }, { projection: { _id: 0, roomCode: 1 } })
+      .toArray();
+    return new Set(docs.map((d) => d.roomCode.toLowerCase()));
+  },
+
   async createRecording(
     input: Omit<RecordingRecord, "id" | "createdAt">
   ): Promise<RecordingRecord> {

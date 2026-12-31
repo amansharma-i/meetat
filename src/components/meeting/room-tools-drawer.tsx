@@ -33,6 +33,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 import { downloadTextFile } from "@/lib/video-effects";
+import { SUMMARY_LANGUAGES, TRANSCRIPT_LANGUAGES } from "@/lib/languages";
 import { studioSound, type StudioSound } from "@/lib/sounds";
 import {
   sanitizeChatFileAttachment,
@@ -131,6 +132,13 @@ export function RoomToolsDrawer({
   onToggleCoHost,
   onTogglePin,
   transcript,
+  interimCaption,
+  transcriptLang,
+  onTranscriptLangChange,
+  summaryLang,
+  onSummaryLangChange,
+  transcriptStatus,
+  onClearTranscript,
   captionsOn,
   onToggleCaptions,
   onGenerateSummary,
@@ -192,6 +200,13 @@ export function RoomToolsDrawer({
   onToggleCoHost: (identity: string) => Promise<void>;
   onTogglePin: (identity: string) => void;
   transcript: TranscriptEntry[];
+  interimCaption?: { speaker: string; text: string } | null;
+  transcriptLang: string;
+  onTranscriptLangChange: (lang: string) => void;
+  summaryLang: string;
+  onSummaryLangChange: (lang: string) => void;
+  transcriptStatus?: string | null;
+  onClearTranscript: () => void;
   captionsOn: boolean;
   onToggleCaptions: () => void;
   onGenerateSummary: () => Promise<void>;
@@ -790,7 +805,7 @@ export function RoomToolsDrawer({
         </div>
       )}
 
-      {/* TRANSCRIPT & GEMINI SUMMARY */}
+      {/* TRANSCRIPT & MULTILINGUAL AI SUMMARY */}
       {drawer === "transcript" && (
         <div className="flex flex-1 flex-col overflow-hidden p-3 gap-2.5">
           <div className="flex gap-1.5">
@@ -804,7 +819,7 @@ export function RoomToolsDrawer({
                   : "glass-control"
               )}
             >
-              {captionsOn ? "Transcribing..." : "Start live transcript"}
+              {captionsOn ? "Stop transcript" : "Start live transcript"}
             </button>
             <button
               type="button"
@@ -813,9 +828,58 @@ export function RoomToolsDrawer({
               className="inline-flex h-8 items-center gap-1 rounded-[8px] bg-studio-text px-2.5 text-[11.5px] font-medium text-studio-deep disabled:opacity-40 cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {summaryLoading ? "..." : "AI Summary"}
+              {summaryLoading ? "Summarizing..." : "AI Summary"}
             </button>
           </div>
+
+          <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+            <label className="space-y-1">
+              <span className="block font-mono text-[10px] text-studio-muted">
+                Speech language
+              </span>
+              <select
+                value={transcriptLang}
+                onChange={(e) => onTranscriptLangChange(e.target.value)}
+                aria-label="Speech recognition language"
+                className="h-7 w-full rounded-[7px] bg-studio-deep/85 px-2 text-[11.5px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+              >
+                {TRANSCRIPT_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.nativeLabel ? `${l.label} (${l.nativeLabel})` : l.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="block font-mono text-[10px] text-studio-muted">
+                Summary language
+              </span>
+              <select
+                value={summaryLang}
+                onChange={(e) => onSummaryLangChange(e.target.value)}
+                aria-label="AI summary output language"
+                className="h-7 w-full rounded-[7px] bg-studio-deep/85 px-2 text-[11.5px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+              >
+                {SUMMARY_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.nativeLabel ? `${l.label} (${l.nativeLabel})` : l.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {transcriptStatus && (
+            <p className="flex items-center gap-1.5 rounded-[7px] bg-studio-deep/65 px-2.5 py-1 font-mono text-[10.5px] text-studio-secondary">
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full shrink-0",
+                  captionsOn ? "bg-signal animate-pulse" : "bg-amber"
+                )}
+              />
+              <span className="truncate">{transcriptStatus}</span>
+            </p>
+          )}
 
           <input
             type="search"
@@ -826,33 +890,46 @@ export function RoomToolsDrawer({
           />
 
           <div className="flex-1 space-y-2 overflow-y-auto studio-scroll">
-            {filteredTranscript.length === 0 ? (
+            {filteredTranscript.length === 0 && !interimCaption ? (
               <p className="text-[12.5px] text-studio-muted">
-                Turn on live transcription to capture every spoken line in real time. Export as TXT, Markdown, or SRT captions anytime.
+                Pick your language (or keep Auto) and start live transcript for instant word-by-word captions in 30+ languages.
               </p>
             ) : (
-              filteredTranscript.map((l, i) => (
-                <div
-                  key={`${l.timestamp}-${i}`}
-                  className="rounded-[9px] bg-studio-surface/75 p-2.5 text-[12.5px]"
-                >
-                  <div className="flex justify-between text-[10.5px] text-studio-muted">
-                    <span className="font-medium text-signal">{l.speaker}</span>
-                    <span className="font-mono">
-                      {new Date(l.timestamp).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
-                    </span>
+              <>
+                {filteredTranscript.map((l, i) => (
+                  <div
+                    key={`${l.timestamp}-${i}`}
+                    className="rounded-[9px] bg-studio-surface/75 p-2.5 text-[12.5px]"
+                  >
+                    <div className="flex justify-between text-[10.5px] text-studio-muted">
+                      <span className="font-medium text-signal">{l.speaker}</span>
+                      <span className="font-mono">
+                        {new Date(l.timestamp).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-studio-text">{l.text}</p>
                   </div>
-                  <p className="mt-1 text-studio-text">{l.text}</p>
-                </div>
-              ))
+                ))}
+                {interimCaption && (
+                  <div className="rounded-[9px] bg-signal-dim/40 p-2.5 text-[12.5px] shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">
+                    <div className="flex items-center gap-1.5 text-[10.5px] text-signal">
+                      <span className="h-1.5 w-1.5 rounded-full bg-signal animate-pulse" />
+                      <span className="font-medium">{interimCaption.speaker} (live)</span>
+                    </div>
+                    <p className="mt-1 italic text-studio-secondary">
+                      {interimCaption.text}
+                    </p>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 border-t border-hairline pt-2.5">
+          <div className="grid grid-cols-4 gap-1.5 border-t border-hairline pt-2.5">
             <button
               type="button"
               onClick={async () => {
@@ -884,6 +961,14 @@ export function RoomToolsDrawer({
               className="glass-control h-8 rounded-[7px] text-[11px] cursor-pointer"
             >
               .SRT
+            </button>
+            <button
+              type="button"
+              onClick={onClearTranscript}
+              disabled={transcript.length === 0}
+              className="glass-control h-8 rounded-[7px] text-[11px] text-studio-muted hover:text-danger disabled:opacity-40 cursor-pointer"
+            >
+              Clear
             </button>
           </div>
         </div>

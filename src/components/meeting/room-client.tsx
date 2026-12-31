@@ -82,6 +82,7 @@ import {
   type VideoResolutionId,
   type VirtualBackgroundId,
 } from "@/lib/video-effects";
+import { resolveSpeechLang } from "@/lib/languages";
 import { studioSound, type StudioSound } from "@/lib/sounds";
 import { cn, formatDuration } from "@/lib/utils";
 
@@ -766,7 +767,11 @@ function ActiveMeetingRoom({
   const [connectionStatus, setConnectionStatus] = useState("Connecting...");
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [participantsVersion, setParticipantsVersion] = useState(0);
-  const [activeSpeakers, setActiveSpeakers] = useState<Set<string>>(new Set());
+  const [remoteActiveSpeakers, setRemoteActiveSpeakers] = useState<Set<string>>(
+    new Set()
+  );
+  const [localSpeaking, setLocalSpeaking] = useState(false);
+  const localAnalyserActiveRef = useRef(false);
 
   const [micOn, setMicOn] = useState(session.audioEnabled);
   const [camOn, setCamOn] = useState(session.videoEnabled);
@@ -820,6 +825,13 @@ function ActiveMeetingRoom({
     Array<{ identity?: string; email?: string; name: string; bannedAt: string }>
   >([]);
   const [captionsOn, setCaptionsOn] = useState(false);
+  const [transcriptLang, setTranscriptLang] = useState("auto");
+  const [summaryLang, setSummaryLang] = useState("auto");
+  const [transcriptStatus, setTranscriptStatus] = useState<string | null>(null);
+  const [interimCaption, setInterimCaption] = useState<{
+    speaker: string;
+    text: string;
+  } | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [activeCaption, setActiveCaption] = useState<{
     speaker: string;
@@ -890,6 +902,10 @@ function ActiveMeetingRoom({
       if (savedOverlay && ["none", "vignette", "studio-frame", "spotlight", "letterbox"].includes(savedOverlay)) {
         setVideoOverlay(savedOverlay);
       }
+      const savedTxLang = window.localStorage.getItem("meetat:transcript-lang");
+      if (savedTxLang) setTranscriptLang(savedTxLang);
+      const savedSumLang = window.localStorage.getItem("meetat:summary-lang");
+      if (savedSumLang) setSummaryLang(savedSumLang);
     } catch {
       // Ignore storage access errors.
     }
@@ -1047,7 +1063,9 @@ function ActiveMeetingRoom({
       .on(RoomEvent.TrackMuted, bump)
       .on(RoomEvent.TrackUnmuted, bump)
       .on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
-        if (!cancelled) setActiveSpeakers(new Set(speakers.map((s) => s.identity)));
+        if (!cancelled) {
+          setRemoteActiveSpeakers(new Set(speakers.map((s) => s.identity)));
+        }
       })
       .on(RoomEvent.DataReceived, (bytes: Uint8Array, sender?: RemoteParticipant) => {
         if (cancelled) return;
@@ -1467,82 +1485,164 @@ function ActiveMeetingRoom({
     }
   }, [waitingQueue.length, notify]);
 
-  // Live captions / transcript via Web Speech API
+  // Fast multilingual live captions / transcript via Web Speech API with interim streaming
   useEffect(() => {
-    if (!captionsOn || typeof window === "undefined") return;
+    if (!captionsOn || typeof window === "undefined") {
+      setInterimCaption(null);
+      setTranscriptStatus(null);
+      return;
+    }
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown }).SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: new () => unknown })
         .webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      notify("Live transcription requires Chrome or Edge Web Speech API.");
+      const msg = "Live transcription requires Chrome, Edge, or Safari.";
+      setTranscriptStatus(msg);
+      notify(msg);
       setCaptionsOn(false);
       return;
     }
 
+    type SpeechResultLike = {
+      isFinal: boolean;
+      0?: { transcript?: string };
+    };
     const rec = new SpeechRec() as {
       continuous: boolean;
       interimResults: boolean;
+      maxAlternatives: number;
       lang: string;
+      onstart: (() => void) | null;
       onresult: (ev: {
-        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+        resultIndex: number;
+        results: ArrayLike<SpeechResultLike>;
       }) => void;
       onend: (() => void) | null;
-      onerror: (() => void) | null;
+      onerror: ((ev: { error?: string }) => void) | null;
       start: () => void;
       stop: () => void;
     };
+
+    const resolvedLang = resolveSpeechLang(transcriptLang);
     let stopped = false;
+    let fatalError = false;
+    let restartTimer: number | null = null;
+    let restartDelay = 180;
+
     rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = "en-US";
-    rec.onresult = (ev) => {
-      const last = ev.results[ev.results.length - 1];
-      if (!last?.isFinal) return;
-      const text = last[0]?.transcript?.trim();
-      if (!text) return;
-      const timestamp = Date.now();
-      setTranscript((prev) => [...prev.slice(-400), { speaker: localName, text, timestamp }]);
-      setActiveCaption({ speaker: localName, text });
-      if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
-      captionTimerRef.current = window.setTimeout(() => {
-        setActiveCaption(null);
-        captionTimerRef.current = null;
-      }, 7000);
-      void publishDataPayload({ type: "caption", sender: localName, text, timestamp });
-    };
-    rec.onend = () => {
-      // Chrome/Edge continuous recognition frequently ends after silence; restart
-      // while captions are still enabled so transcription doesn't silently stop.
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    rec.lang = resolvedLang;
+
+    rec.onstart = () => {
       if (stopped) return;
-      try {
-        rec.start();
-      } catch {
-        // Ignore transient restart races.
+      restartDelay = 180;
+      setTranscriptStatus(`Listening (${resolvedLang})`);
+    };
+
+    rec.onresult = (ev) => {
+      if (stopped) return;
+      let interimText = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const phrase = res?.[0]?.transcript?.trim();
+        if (!phrase) continue;
+        if (res.isFinal) {
+          const timestamp = Date.now();
+          setTranscript((prev) => [
+            ...prev.slice(-400),
+            { speaker: localName, text: phrase, timestamp },
+          ]);
+          setInterimCaption(null);
+          setActiveCaption({ speaker: localName, text: phrase });
+          if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
+          captionTimerRef.current = window.setTimeout(() => {
+            setActiveCaption(null);
+            captionTimerRef.current = null;
+          }, 6000);
+          void publishDataPayload({
+            type: "caption",
+            sender: localName,
+            text: phrase,
+            timestamp,
+          });
+        } else {
+          interimText += (interimText ? " " : "") + phrase;
+        }
+      }
+      if (interimText) {
+        setInterimCaption({ speaker: localName, text: interimText });
       }
     };
-    rec.onerror = () => {
-      // Transient network/no-speech errors are followed by onend and restart.
+
+    rec.onerror = (ev) => {
+      const code = ev?.error || "";
+      if (code === "no-speech" || code === "aborted") return;
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        fatalError = true;
+        const msg = "Microphone/speech permission denied. Allow mic access to transcribe.";
+        setTranscriptStatus(msg);
+        notify(msg);
+        setCaptionsOn(false);
+        return;
+      }
+      if (code === "audio-capture") {
+        fatalError = true;
+        const msg = "No microphone detected for live transcription.";
+        setTranscriptStatus(msg);
+        notify(msg);
+        setCaptionsOn(false);
+        return;
+      }
+      if (code === "language-not-supported") {
+        fatalError = true;
+        const msg = `Speech language "${resolvedLang}" is not supported by this browser.`;
+        setTranscriptStatus(msg);
+        notify(msg);
+        setCaptionsOn(false);
+        return;
+      }
+      setTranscriptStatus("Reconnecting speech engine...");
     };
+
+    rec.onend = () => {
+      if (stopped || fatalError) return;
+      // Backoff restart avoids InvalidStateError and hot CPU loops after silence.
+      restartTimer = window.setTimeout(() => {
+        if (stopped || fatalError) return;
+        try {
+          rec.start();
+          restartDelay = Math.min(restartDelay * 1.4, 1500);
+        } catch {
+          // Ignore transient restart race.
+        }
+      }, restartDelay);
+    };
+
+    setTranscriptStatus(`Starting (${resolvedLang})...`);
     try {
       rec.start();
     } catch {
-      // Ignore already started.
+      setTranscriptStatus("Could not start speech recognition.");
     }
+
     return () => {
       stopped = true;
+      if (restartTimer) window.clearTimeout(restartTimer);
       if (captionTimerRef.current) {
         window.clearTimeout(captionTimerRef.current);
         captionTimerRef.current = null;
       }
+      setInterimCaption(null);
       try {
         rec.stop();
       } catch {
         // Ignore stop errors.
       }
     };
-  }, [captionsOn, publishDataPayload, localName, notify]);
+  }, [captionsOn, transcriptLang, publishDataPayload, localName, notify]);
 
   const toggleMic = useCallback(async () => {
     if (!canPublish || !roomRef.current) return;
@@ -1812,7 +1912,11 @@ function ActiveMeetingRoom({
       const res = await fetch(`/api/meetings/${session.room}/summary`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ room: session.room, transcript }),
+        body: JSON.stringify({
+          room: session.room,
+          transcript,
+          language: summaryLang,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1821,12 +1925,17 @@ function ActiveMeetingRoom({
       }
       setSummary(data.summary);
       studioSound.play("notification");
+      if (data.summary?.provider === "local-extractive") {
+        notify("Summary ready (used instant local fallback).");
+      } else if (typeof data.summary?.latencyMs === "number") {
+        notify(`AI summary ready in ${(data.summary.latencyMs / 1000).toFixed(1)}s.`);
+      }
     } catch {
       notify("Network error while generating AI summary.");
     } finally {
       setSummaryLoading(false);
     }
-  }, [session.room, transcript, notify]);
+  }, [session.room, transcript, summaryLang, notify]);
 
   const applyPersonalization = async (e: FormEvent) => {
     e.preventDefault();
@@ -1905,6 +2014,124 @@ function ActiveMeetingRoom({
     }
     return map;
   }, [participants, avatarUrlOverrides, session.avatarUrl]);
+
+  // Zero-latency local voice detection via Web Audio AnalyserNode directly on
+  // the local mic MediaStreamTrack, bypassing LiveKit SFU round-trip lag.
+  const localMicTrack = connected && micOn
+    ? roomRef.current?.localParticipant.getTrackPublication(
+        Track.Source.Microphone
+      )?.track?.mediaStreamTrack ?? null
+    : null;
+  const localMicTrackId = localMicTrack?.id ?? null;
+
+  useEffect(() => {
+    if (!connected || !micOn || !localMicTrack || localMicTrack.readyState !== "live") {
+      localAnalyserActiveRef.current = false;
+      setLocalSpeaking(false);
+      return;
+    }
+    const AudioCtx =
+      typeof window !== "undefined"
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext
+        : undefined;
+    if (!AudioCtx) {
+      localAnalyserActiveRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    let ctx: AudioContext | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
+    let timer = 0;
+
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      const stream = new MediaStream([localMicTrack]);
+      source = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.15;
+      source.connect(analyser);
+
+      const samples = new Uint8Array(analyser.fftSize);
+      let noiseFloor = 0.008;
+      let lastVoiceAt = 0;
+      let currentlySpeaking = false;
+      localAnalyserActiveRef.current = true;
+
+      // 25ms interval gives ~0-25ms attack and continues working in background tabs.
+      timer = window.setInterval(() => {
+        if (cancelled || !analyser) return;
+        if (ctx && ctx.state === "suspended") {
+          void ctx.resume().catch(() => {});
+        }
+        analyser.getByteTimeDomainData(samples);
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const v = (samples[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / samples.length);
+        const now = performance.now();
+
+        // Adapt noise floor smoothly when quiet so fan/AC hum doesn't trigger false speech.
+        const threshold = Math.max(0.018, noiseFloor * 2.6);
+        if (rms < threshold) {
+          noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
+        }
+
+        if (rms >= threshold) {
+          lastVoiceAt = now;
+          if (!currentlySpeaking) {
+            currentlySpeaking = true;
+            setLocalSpeaking(true);
+          }
+        } else if (currentlySpeaking && now - lastVoiceAt > 320) {
+          currentlySpeaking = false;
+          setLocalSpeaking(false);
+        }
+      }, 25);
+    } catch {
+      localAnalyserActiveRef.current = false;
+      setLocalSpeaking(false);
+    }
+
+    return () => {
+      cancelled = true;
+      localAnalyserActiveRef.current = false;
+      if (timer) window.clearInterval(timer);
+      try {
+        source?.disconnect();
+      } catch {
+        // Ignore disconnect errors on teardown.
+      }
+      if (ctx) {
+        void ctx.close().catch(() => {});
+      }
+    };
+  }, [connected, micOn, localMicTrack, localMicTrackId]);
+
+  const localSpeakerId = connected
+    ? roomRef.current?.localParticipant.identity ?? null
+    : null;
+
+  const activeSpeakers = useMemo(() => {
+    const merged = new Set(remoteActiveSpeakers);
+    if (localSpeakerId && (localAnalyserActiveRef.current || !micOn)) {
+      if (localSpeaking && micOn) {
+        merged.add(localSpeakerId);
+      } else {
+        merged.delete(localSpeakerId);
+      }
+    }
+    return merged;
+  }, [remoteActiveSpeakers, localSpeaking, micOn, localSpeakerId]);
 
   const activeSpeakerParticipants = useMemo(() => {
     return participants.filter((p) => activeSpeakers.has(p.identity));
@@ -2553,12 +2780,22 @@ function ActiveMeetingRoom({
             </div>
           )}
 
-          {/* Live Captions Overlay */}
-          {activeCaption && (
+          {/* Live Captions Overlay (instant interim streaming + finalized line) */}
+          {(interimCaption || activeCaption) && (
             <div className="pointer-events-none fixed bottom-24 left-1/2 z-30 max-w-[680px] -translate-x-1/2 px-4">
               <div className="rounded-[10px] glass-panel-strong px-4 py-2 text-center text-[13px]">
-                <span className="font-medium text-signal">{activeCaption.speaker}: </span>
-                <span className="text-studio-text">{activeCaption.text}</span>
+                <span className="font-medium text-signal">
+                  {(interimCaption ?? activeCaption)!.speaker}:{" "}
+                </span>
+                <span
+                  className={
+                    interimCaption
+                      ? "italic text-studio-secondary"
+                      : "text-studio-text"
+                  }
+                >
+                  {(interimCaption ?? activeCaption)!.text}
+                </span>
               </div>
             </div>
           )}
@@ -2827,6 +3064,27 @@ function ActiveMeetingRoom({
               setPinnedId((prev) => (prev === identity ? null : identity))
             }
             transcript={transcript}
+            interimCaption={interimCaption}
+            transcriptLang={transcriptLang}
+            onTranscriptLangChange={(lang) => {
+              setTranscriptLang(lang);
+              try {
+                window.localStorage.setItem("meetat:transcript-lang", lang);
+              } catch {}
+            }}
+            summaryLang={summaryLang}
+            onSummaryLangChange={(lang) => {
+              setSummaryLang(lang);
+              try {
+                window.localStorage.setItem("meetat:summary-lang", lang);
+              } catch {}
+            }}
+            transcriptStatus={transcriptStatus}
+            onClearTranscript={() => {
+              setTranscript([]);
+              setInterimCaption(null);
+              setActiveCaption(null);
+            }}
             captionsOn={captionsOn}
             onToggleCaptions={() => setCaptionsOn((v) => !v)}
             onGenerateSummary={generateSummary}
