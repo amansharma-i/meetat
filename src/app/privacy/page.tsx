@@ -22,10 +22,11 @@ export default function PrivacyPage() {
           <section>
             <h2 className="text-[17px] font-medium text-studio-text">1. Information we collect</h2>
             <p className="mt-2">
-              We collect account information you provide (name, email, hashed password, and
-              optional OAuth profile from Google or GitHub), meeting metadata (room code,
-              schedule, passcode hash), and security telemetry (IP address and threat events
-              strictly for abuse prevention).
+              We collect account information you provide (name, email, hashed password,
+              optional WebAuthn passkey public keys, and optional OAuth profile from Google
+              or GitHub), meeting metadata (room code, schedule, hashed passcode), and
+              security telemetry (IP address and threat events strictly for abuse prevention),
+              stored in MongoDB with automatic expiration on temporary tokens and logs.
             </p>
           </section>
           <section>

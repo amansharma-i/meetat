@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { guardApiRequest } from "@/lib/security/guard";
+import { buildRateLimitHeaders, guardApiRequest } from "@/lib/security/guard";
+import { checkRateLimit } from "@/lib/security/defense";
 import { verifyRecaptchaV3 } from "@/lib/security/recaptcha";
 import { sendNewsletterConfirmationEmail } from "@/lib/auth/email";
 import { getDb } from "@/lib/mongodb";
@@ -37,6 +38,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "Enter a valid email address." },
         { status: 400 }
+      );
+    }
+
+    const emailLimit = checkRateLimit(
+      email,
+      "newsletter-email",
+      2,
+      10 * 60 * 1000
+    );
+    if (!emailLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: "Confirmation email was already sent recently. Please check your inbox or wait before retrying.",
+          code: "EMAIL_RATE_LIMITED",
+          retryAfterSeconds: emailLimit.retryAfterSeconds,
+        },
+        { status: 429, headers: buildRateLimitHeaders(emailLimit) }
       );
     }
 

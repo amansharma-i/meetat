@@ -52,6 +52,7 @@ export function WhiteboardOverlay({
   strokes,
   localAuthor,
   contributors,
+  canClear = true,
   onStroke,
   onClear,
   onClose,
@@ -61,6 +62,7 @@ export function WhiteboardOverlay({
   strokes: BoardStroke[];
   localAuthor: WhiteboardAuthor;
   contributors: BoardContributor[];
+  canClear?: boolean;
   onStroke: (stroke: BoardStroke) => void;
   onClear: () => void;
   onClose: () => void;
@@ -248,18 +250,20 @@ export function WhiteboardOverlay({
             <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              studioSound.play("click");
-              onClear();
-            }}
-            aria-label="Clear whiteboard"
-            title="Clear board"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-studio-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-          </button>
+          {canClear && (
+            <button
+              type="button"
+              onClick={() => {
+                studioSound.play("click");
+                onClear();
+              }}
+              aria-label="Clear whiteboard"
+              title="Clear board"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-studio-muted hover:bg-danger-soft hover:text-danger cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+            </button>
+          )}
 
           <button
             type="button"

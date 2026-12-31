@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
-import { db, type MeetingRecurrence } from "@/lib/store";
+import { db, serializeMeetingForUser, type MeetingRecurrence } from "@/lib/store";
 import { sanitizeRoomCode, validatePasscode } from "@/lib/utils";
 import { hashToken } from "@/lib/auth/crypto";
 import { guardApiRequest } from "@/lib/security/guard";
@@ -16,15 +16,24 @@ const VALID_RECURRENCES = new Set<MeetingRecurrence>([
 ]);
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "meeting-get",
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
   const meeting = await db.findMeetingByRoomCode(clean);
   if (!meeting) {
     return NextResponse.json({ meeting: null });
   }
+  const currentUser = await getCurrentUserRecord();
+  const isHost = Boolean(currentUser && currentUser.id === meeting.hostId);
   return NextResponse.json({
     meeting: {
       roomCode: meeting.roomCode,
@@ -41,6 +50,7 @@ export async function GET(
       durationMinutes: meeting.durationMinutes ?? 60,
       timezone: meeting.timezone ?? "UTC",
       recurrence: meeting.recurrence ?? "none",
+      ...(isHost ? { bannedEntries: meeting.bannedEntries ?? [] } : {}),
     },
   });
 }
@@ -78,7 +88,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
 
-  const body = JSON.parse(rawText) as {
+  let body: {
     title?: string;
     description?: string | null;
     scheduledAt?: string | null;
@@ -96,15 +106,39 @@ export async function PATCH(
     passcode?: string | null;
     endedAt?: string | null;
   };
+  try {
+    body = JSON.parse(rawText) as typeof body;
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
 
   const patch: Record<string, unknown> = {};
-  if (body.title !== undefined) patch.title = body.title.trim().slice(0, 100) || meeting.title;
+  if (body.title !== undefined && typeof body.title === "string")
+    patch.title = body.title.trim().slice(0, 100) || meeting.title;
   if (body.description !== undefined)
-    patch.description = body.description ? body.description.trim().slice(0, 600) : null;
-  if (body.scheduledAt !== undefined) patch.scheduledAt = body.scheduledAt || null;
+    patch.description =
+      typeof body.description === "string" && body.description.trim()
+        ? body.description.trim().slice(0, 600)
+        : null;
+  if (body.scheduledAt !== undefined) {
+    if (!body.scheduledAt) {
+      patch.scheduledAt = null;
+    } else if (
+      typeof body.scheduledAt === "string" &&
+      !Number.isNaN(Date.parse(body.scheduledAt))
+    ) {
+      patch.scheduledAt = body.scheduledAt;
+    } else {
+      return NextResponse.json(
+        { error: "Invalid scheduled date/time." },
+        { status: 400 }
+      );
+    }
+  }
   if (body.durationMinutes !== undefined)
     patch.durationMinutes = Math.max(15, Math.min(480, Number(body.durationMinutes) || 60));
-  if (body.timezone !== undefined) patch.timezone = body.timezone.slice(0, 64);
+  if (body.timezone !== undefined && typeof body.timezone === "string")
+    patch.timezone = body.timezone.slice(0, 64);
   if (body.recurrence !== undefined) {
     if (!VALID_RECURRENCES.has(body.recurrence)) {
       return NextResponse.json({ error: "Invalid meeting recurrence." }, { status: 400 });
@@ -177,13 +211,22 @@ export async function PATCH(
     roomCode: clean,
   });
 
-  return NextResponse.json({ meeting: updated });
+  return NextResponse.json({
+    meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+  });
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "meeting-delete",
+    maxRequests: 20,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

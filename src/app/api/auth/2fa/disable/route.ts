@@ -21,7 +21,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = JSON.parse(rawText) as { code?: string };
+  let body: { code?: string };
+  try {
+    body = JSON.parse(rawText) as { code?: string };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
   const code = (body.code ?? "").replace(/\s+/g, "");
 
   if (!user.twoFactorEnabled || !user.twoFactorSecret) {

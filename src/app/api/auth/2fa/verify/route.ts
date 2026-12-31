@@ -5,8 +5,8 @@ import { createSessionCookie } from "@/lib/auth/session";
 import { guardApiRequest } from "@/lib/security/guard";
 import {
   clearAuthFailures,
+  getAuthThrottleRetryAfter,
   getClientIp,
-  isAuthThrottled,
   noteAuthFailure,
   recordStrike,
 } from "@/lib/security/defense";
@@ -43,10 +43,15 @@ export async function POST(request: NextRequest) {
     }
 
     const throttleKey = `2fa:${email}`;
-    if (isAuthThrottled(throttleKey)) {
+    const retryAfterSeconds = getAuthThrottleRetryAfter(throttleKey);
+    if (retryAfterSeconds > 0) {
       return NextResponse.json(
-        { error: "Too many invalid verification attempts. Please log in again later." },
-        { status: 429 }
+        {
+          error: "Too many invalid verification attempts. Please log in again later.",
+          code: "RATE_LIMITED",
+          retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
       );
     }
 

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircle } from "lucide-react";
 import { AuthShell, OAuthButtons } from "@/components/auth/auth-card";
 import { studioSound } from "@/lib/sounds";
+import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -17,6 +18,8 @@ export default function SignupPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const rateCooldown = useCooldown();
+  const resendCooldown = useCooldown();
 
   const handleSignup = async (e: FormEvent) => {
     e.preventDefault();
@@ -30,11 +33,15 @@ export default function SignupPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, email, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          rateCooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Could not create account.");
         return;
       }
+      resendCooldown.start(60);
       setNotice(data.devNotice || "Enter the 6-digit code sent to your email.");
       setStep("otp");
     } catch {
@@ -54,8 +61,11 @@ export default function SignupPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, code }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          rateCooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Invalid code.");
         return;
       }
@@ -64,6 +74,32 @@ export default function SignupPage() {
       router.refresh();
     } catch {
       setError("Network error while verifying email.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/auth/send-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, purpose: "verify" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429) {
+          resendCooldown.start(parseRetryAfter(res, data));
+        }
+        setError(data.error || "Could not resend code.");
+        return;
+      }
+      resendCooldown.start(60);
+      setNotice(data.devNotice || "A fresh 6-digit code was sent to your email.");
+    } catch {
+      setError("Network error while resending code.");
     } finally {
       setLoading(false);
     }
@@ -113,10 +149,25 @@ export default function SignupPage() {
 
           <button
             type="submit"
-            disabled={loading || code.length !== 6}
+            disabled={loading || code.length !== 6 || rateCooldown.coolingDown}
             className="mt-5 h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
           >
-            {loading ? "Verifying..." : "Verify & open dashboard"}
+            {rateCooldown.coolingDown
+              ? `Try again in ${rateCooldown.secondsLeft}s`
+              : loading
+              ? "Verifying..."
+              : "Verify & open dashboard"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleResendOtp()}
+            disabled={loading || resendCooldown.coolingDown}
+            className="mt-3 w-full text-center text-[13px] text-signal hover:underline disabled:text-studio-muted disabled:no-underline cursor-pointer"
+          >
+            {resendCooldown.coolingDown
+              ? `Resend code in ${resendCooldown.secondsLeft}s`
+              : "Resend verification code"}
           </button>
         </form>
       ) : (
@@ -209,10 +260,14 @@ export default function SignupPage() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || rateCooldown.coolingDown}
               className="h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
             >
-              {loading ? "Sending code..." : "Create account"}
+              {rateCooldown.coolingDown
+                ? `Try again in ${rateCooldown.secondsLeft}s`
+                : loading
+                ? "Sending code..."
+                : "Create account"}
             </button>
           </form>
 

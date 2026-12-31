@@ -9,8 +9,8 @@ import { createSessionCookie } from "@/lib/auth/session";
 import { guardApiRequest } from "@/lib/security/guard";
 import {
   clearAuthFailures,
+  getAuthThrottleRetryAfter,
   getClientIp,
-  isAuthThrottled,
   noteAuthFailure,
   recordStrike,
 } from "@/lib/security/defense";
@@ -40,10 +40,15 @@ export async function POST(request: NextRequest) {
     }
 
     const throttleKey = `login:${email}`;
-    if (isAuthThrottled(throttleKey, 8)) {
+    const retryAfterSeconds = getAuthThrottleRetryAfter(throttleKey, 8);
+    if (retryAfterSeconds > 0) {
       return NextResponse.json(
-        { error: "Too many sign-in attempts. Please wait a few minutes and try again." },
-        { status: 429 }
+        {
+          error: "Too many sign-in attempts. Please wait before trying again.",
+          code: "RATE_LIMITED",
+          retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
       );
     }
 

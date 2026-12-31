@@ -12,6 +12,13 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ roomCode: string }> }
 ) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "waiting-room-get",
+    maxRequests: 90,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const { roomCode } = await context.params;
   const clean = sanitizeRoomCode(roomCode);
 

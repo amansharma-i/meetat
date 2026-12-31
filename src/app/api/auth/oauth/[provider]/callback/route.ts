@@ -3,10 +3,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { createSessionCookie } from "@/lib/auth/session";
 import { generateSessionToken, hashToken } from "@/lib/auth/crypto";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
+  /\/+$/,
+  ""
+);
 
 function stateCookieName(provider: string) {
   return `meetat_oauth_state_${provider}`;
@@ -28,6 +32,13 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ provider: string }> }
 ) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "oauth-callback",
+    maxRequests: 20,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const { provider } = await context.params;
   if (provider !== "google" && provider !== "github") {
     return NextResponse.redirect(`${SITE_URL}/login?error=Unsupported+provider`);
@@ -82,7 +93,10 @@ export async function GET(
       providerAccountId = profile.sub;
       email = (profile.email || "").toLowerCase();
       name = profile.name || email.split("@")[0];
-      avatarUrl = profile.picture ?? null;
+      avatarUrl =
+        profile.picture && /^https:\/\//i.test(profile.picture)
+          ? profile.picture
+          : null;
     } else {
       const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
         method: "POST",
@@ -111,7 +125,10 @@ export async function GET(
       };
       providerAccountId = String(profile.id);
       name = profile.name || profile.login;
-      avatarUrl = profile.avatar_url ?? null;
+      avatarUrl =
+        profile.avatar_url && /^https:\/\//i.test(profile.avatar_url)
+          ? profile.avatar_url
+          : null;
 
       // Only accept an email that GitHub reports as verified and primary (or first verified).
       const emailsRes = await fetch("https://api.github.com/user/emails", {

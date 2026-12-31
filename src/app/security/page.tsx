@@ -29,7 +29,7 @@ const PILLARS = [
   {
     icon: UserCheck,
     title: "2FA, OTP & reCAPTCHA v3",
-    body: "Passwords are hashed with scrypt, verified with timing-safe comparisons, and backed by RFC 6238 TOTP authenticator 2FA, recovery codes, email OTP, and reCAPTCHA v3.",
+    body: "Passwords are hashed with scrypt, verified with timing-safe comparisons, and backed by WebAuthn passkeys, RFC 6238 TOTP authenticator 2FA (with atomic replay protection), recovery codes, email OTP, and reCAPTCHA v3.",
   },
   {
     icon: ShieldCheck,

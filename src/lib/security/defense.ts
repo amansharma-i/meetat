@@ -21,6 +21,7 @@ export type SecurityEvent = {
   path: string;
   detail: string;
   timestamp: string;
+  createdAtDate?: Date;
 };
 
 // In-memory fast sliding-window rate limiter & strike tracker.
@@ -71,6 +72,7 @@ export async function logSecurityEvent(
     ...event,
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
+    createdAtDate: new Date(),
   };
   await events.insertOne({ ...full });
   return full;
@@ -103,12 +105,20 @@ export async function recordStrike(
   return { banned: false, strikes: next };
 }
 
+export type RateLimitResult = {
+  allowed: boolean;
+  limit: number;
+  remaining: number;
+  resetAt: number; // unix epoch seconds
+  retryAfterSeconds: number;
+};
+
 export function checkRateLimit(
   ip: string,
   bucketKey: string,
   maxRequests: number,
   windowMs: number
-): { allowed: boolean; remaining: number } {
+): RateLimitResult {
   const key = `${ip}:${bucketKey}`;
   const now = Date.now();
   const history = (rateBuckets.get(key) ?? []).filter((t) => now - t < windowMs);
@@ -124,12 +134,29 @@ export function checkRateLimit(
 
   if (history.length >= maxRequests) {
     rateBuckets.set(key, history);
-    return { allowed: false, remaining: 0 };
+    const oldestMs = history[0] ?? now;
+    const resetMs = oldestMs + windowMs;
+    const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - now) / 1000));
+    return {
+      allowed: false,
+      limit: maxRequests,
+      remaining: 0,
+      resetAt: Math.ceil(resetMs / 1000),
+      retryAfterSeconds,
+    };
   }
 
   history.push(now);
   rateBuckets.set(key, history);
-  return { allowed: true, remaining: Math.max(0, maxRequests - history.length) };
+  const oldestMs = history[0] ?? now;
+  const resetMs = oldestMs + windowMs;
+  return {
+    allowed: true,
+    limit: maxRequests,
+    remaining: Math.max(0, maxRequests - history.length),
+    resetAt: Math.ceil(resetMs / 1000),
+    retryAfterSeconds: 0,
+  };
 }
 
 // Per-account verification attempt throttle (OTP/2FA/password-reset brute-force protection).
@@ -140,6 +167,14 @@ export function isAuthThrottled(
   maxAttempts = 5,
   windowMs = 15 * 60 * 1000
 ): boolean {
+  return getAuthThrottleRetryAfter(key, maxAttempts, windowMs) > 0;
+}
+
+export function getAuthThrottleRetryAfter(
+  key: string,
+  maxAttempts = 5,
+  windowMs = 15 * 60 * 1000
+): number {
   const now = Date.now();
   const recent = (authFailures.get(key) ?? []).filter((t) => now - t < windowMs);
   if (recent.length === 0) {
@@ -155,7 +190,9 @@ export function isAuthThrottled(
       }
     }
   }
-  return recent.length >= maxAttempts;
+  if (recent.length < maxAttempts) return 0;
+  const oldest = recent[0] ?? now;
+  return Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
 }
 
 export function noteAuthFailure(key: string, windowMs = 15 * 60 * 1000): number {
@@ -178,7 +215,8 @@ export async function inspectPayloadForAttack(
   for (const rule of MALICIOUS_PAYLOAD_PATTERNS) {
     if (rule.regex.test(rawPayload)) {
       const reason = `Blocked ${rule.type.replace("_", " ")} attempt`;
-      await recordStrike(ip, rule.type, pathName, reason, 3);
+      // Still block the malicious payload even if security-event logging cannot reach MongoDB.
+      void recordStrike(ip, rule.type, pathName, reason, 3).catch(() => {});
       return { blocked: true, reason };
     }
   }

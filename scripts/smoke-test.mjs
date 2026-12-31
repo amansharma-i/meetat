@@ -38,10 +38,16 @@ async function run() {
   const healthBody = await healthRes.json();
   check("GET /api/health returns 200 ok", healthRes.status === 200 && healthBody.status === "ok");
 
-  // 2. Hardened security headers
+  // 2. Hardened security & rate-limit headers
   check("Security header: X-Content-Type-Options", healthRes.headers.get("x-content-type-options") === "nosniff");
   check("Security header: X-Frame-Options", healthRes.headers.get("x-frame-options") === "DENY");
   check("Security header: Content-Security-Policy", Boolean(healthRes.headers.get("content-security-policy")));
+  check("Rate-limit header: X-RateLimit-Limit", Boolean(healthRes.headers.get("x-ratelimit-limit")));
+  check("Rate-limit header: X-RateLimit-Remaining", healthRes.headers.get("x-ratelimit-remaining") !== null);
+  check("Rate-limit header: X-RateLimit-Reset", Boolean(healthRes.headers.get("x-ratelimit-reset")));
+
+  const apiPageRes = await apiFetch(`${BASE}/api`);
+  check("GET /api documentation page returns 200", apiPageRes.status === 200, `got ${apiPageRes.status}`);
 
   // 3. Edge scanner blocking
   const envRes = await apiFetch(`${BASE}/.env`);
@@ -122,6 +128,28 @@ async function run() {
     body: JSON.stringify({ name: "Smoke Guest" }),
   });
   check("POST /api/meetings/[room]/waiting rejects unknown meetings with 404", waitingPostRes.status === 404, `got ${waitingPostRes.status}`);
+
+  const patchMeetingRes = await apiFetch(`${BASE}/api/meetings/nonexistent-smoke-room-xyz`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ locked: true }),
+  });
+  check("PATCH /api/meetings/[room] rejects unauthenticated with 401", patchMeetingRes.status === 401, `got ${patchMeetingRes.status}`);
+
+  const webhookRes = await apiFetch(`${BASE}/api/livekit/webhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event: "room_finished" }),
+  });
+  check("POST /api/livekit/webhook rejects unsigned requests with 401/503", webhookRes.status === 401 || webhookRes.status === 503, `got ${webhookRes.status}`);
+
+  const deepRes = await apiFetch(`${BASE}/api/health?deep=1`);
+  const deepBody = await deepRes.json();
+  check(
+    "GET /api/health?deep=1 reports MongoDB connectivity",
+    deepBody.mongodb !== undefined,
+    `status=${deepRes.status}`
+  );
 
   // 7. SEO files
   const robotsRes = await apiFetch(`${BASE}/robots.txt`);

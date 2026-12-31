@@ -9,7 +9,7 @@ import {
   MIN_PASSCODE_LENGTH,
 } from "@/lib/utils";
 import { studioSound } from "@/lib/sounds";
-import type { MeetingRecord } from "@/lib/store";
+import type { ClientMeetingRecord } from "@/lib/store";
 
 export function CreateMeetingModal({
   open,
@@ -20,7 +20,7 @@ export function CreateMeetingModal({
   open: boolean;
   onClose: () => void;
   initialMode?: "meeting" | "webinar";
-  onCreated: (meeting: MeetingRecord) => void;
+  onCreated: (meeting: ClientMeetingRecord) => void;
 }) {
   const [title, setTitle] = useState("");
   const [passcode, setPasscode] = useState("");
@@ -40,6 +40,15 @@ export function CreateMeetingModal({
     setError(null);
     setNeedsAuth(false);
   }, [open, initialMode]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -77,17 +86,17 @@ export function CreateMeetingModal({
       if (res.status === 401) {
         setNeedsAuth(true);
         setError(
-          "Sign in to create a named meeting with host controls and an optional passcode."
+          "Sign in to create a named meeting with host controls and a passcode."
         );
         return;
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "Could not create meeting.");
         return;
       }
       studioSound.play("join");
-      onCreated(data.meeting as MeetingRecord);
+      onCreated(data.meeting as ClientMeetingRecord);
       onClose();
     } catch {
       setError("Network error while creating the meeting.");

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { generateOtpCode, hashPassword, hashToken } from "@/lib/auth/crypto";
 import { sendOtpEmail } from "@/lib/auth/email";
-import { guardApiRequest } from "@/lib/security/guard";
+import { buildRateLimitHeaders, guardApiRequest } from "@/lib/security/guard";
+import { checkRateLimit } from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
@@ -37,6 +38,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "Password must be at least 8 characters." },
         { status: 400 }
+      );
+    }
+
+    const emailLimit = checkRateLimit(email, "signup-email", 3, 10 * 60 * 1000);
+    if (!emailLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: "Too many signup verification emails sent to this address. Please wait before trying again.",
+          code: "EMAIL_RATE_LIMITED",
+          retryAfterSeconds: emailLimit.retryAfterSeconds,
+        },
+        { status: 429, headers: buildRateLimitHeaders(emailLimit) }
       );
     }
 

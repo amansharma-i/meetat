@@ -4,7 +4,7 @@ import { getCurrentUserRecord } from "@/lib/auth/session";
 import { sanitizeRoomCode } from "@/lib/utils";
 import { guardApiRequest } from "@/lib/security/guard";
 import { db } from "@/lib/store";
-import { getEgressClient } from "@/lib/livekit-admin";
+import { getEgressClient, getStorageConfig } from "@/lib/livekit-admin";
 
 export const runtime = "nodejs";
 
@@ -21,7 +21,10 @@ export async function POST(
 
   const user = await getCurrentUserRecord();
   if (!user) {
-    return NextResponse.json({ error: "Sign in to manage cloud recordings." }, { status: 401 });
+    return NextResponse.json(
+      { error: "Sign in to manage cloud recordings." },
+      { status: 401 }
+    );
   }
 
   const { roomCode } = await context.params;
@@ -60,7 +63,8 @@ export async function POST(
   if (!egress) {
     return NextResponse.json(
       {
-        error: "Configure LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET to record.",
+        error:
+          "Configure LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET to record.",
         code: "LIVEKIT_NOT_CONFIGURED",
       },
       { status: 503 }
@@ -90,18 +94,22 @@ export async function POST(
         );
       }
       await egress.stopEgress(egressId);
-      // The recording stays in "recording" state until LiveKit finalizes the
-      // egress; the storage webhook/finalizer marks it ready once the file exists.
-      return NextResponse.json({ ok: true, recording: false });
+      await db.logActivity({
+        userId: user.id,
+        category: "recording",
+        action: "Cloud recording stopped",
+        detail: `Stopped recording for ${meeting.title} (${clean}); finalizing upload.`,
+        roomCode: clean,
+      });
+      return NextResponse.json({
+        ok: true,
+        recording: false,
+        finalizing: true,
+      });
     }
 
-    const b2Bucket = process.env.B2_BUCKET || process.env.S3_BUCKET;
-    const b2Endpoint = process.env.B2_ENDPOINT || process.env.S3_ENDPOINT;
-    const b2AccessKey = process.env.B2_KEY_ID || process.env.S3_ACCESS_KEY_ID;
-    const b2Secret = process.env.B2_APPLICATION_KEY || process.env.S3_SECRET_ACCESS_KEY;
-    const b2Region = process.env.B2_REGION || process.env.S3_REGION || "us-west-004";
-
-    if (!b2Bucket || !b2AccessKey || !b2Secret) {
+    const storage = getStorageConfig();
+    if (!storage.configured) {
       return NextResponse.json(
         {
           error:
@@ -112,33 +120,46 @@ export async function POST(
       );
     }
 
+    const storageKey = `recordings/${clean}-${Date.now()}.mp4`;
     const output = new EncodedFileOutput({
       fileType: EncodedFileType.MP4,
-      filepath: `recordings/${clean}-${Date.now()}.mp4`,
+      filepath: storageKey,
       output: {
         case: "s3",
         value: new S3Upload({
-          bucket: b2Bucket,
-          endpoint: b2Endpoint,
-          accessKey: b2AccessKey,
-          secret: b2Secret,
-          region: b2Region,
+          bucket: storage.bucket,
+          endpoint: storage.endpoint,
+          accessKey: storage.accessKey,
+          secret: storage.secret,
+          region: storage.region,
           forcePathStyle: true,
         }),
       },
     });
 
-    const info = await egress.startRoomCompositeEgress(clean, { file: output }, {
-      layout: "grid",
-    });
+    const info = await egress.startRoomCompositeEgress(
+      clean,
+      { file: output },
+      { layout: "grid" }
+    );
 
     await db.createRecording({
       roomCode: clean,
       hostId: user.id,
-      title: `Recording · ${clean}`,
+      title: `Recording · ${meeting.title}`,
       egressId: info.egressId,
       url: null,
+      storageKey,
+      storage: "b2",
       status: "recording",
+    });
+
+    await db.logActivity({
+      userId: user.id,
+      category: "recording",
+      action: "Cloud recording started",
+      detail: `Started recording ${meeting.title} (${clean}) to Backblaze B2`,
+      roomCode: clean,
     });
 
     return NextResponse.json({

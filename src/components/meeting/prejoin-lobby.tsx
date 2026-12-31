@@ -38,11 +38,13 @@ type PreJoinLobbyProps = {
   initialRole: "host" | "participant";
   meetingTitle?: string | null;
   initialHasPasscode?: boolean;
+  initialIsEnded?: boolean;
   initialPasscode?: string;
   initialAvatarUrl?: string | null;
   joining: boolean;
   error: string | null;
   errorCode?: string | null;
+  onReopen?: () => Promise<void>;
   onJoin: (payload: PreJoinPayload) => void;
 };
 
@@ -52,11 +54,13 @@ export function PreJoinLobby({
   initialRole,
   meetingTitle,
   initialHasPasscode = false,
+  initialIsEnded = false,
   initialPasscode = "",
   initialAvatarUrl = null,
   joining,
   error,
   errorCode,
+  onReopen,
   onJoin,
 }: PreJoinLobbyProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -74,6 +78,8 @@ export function PreJoinLobby({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [hasPasscode, setHasPasscode] = useState(initialHasPasscode);
+  const [isEnded, setIsEnded] = useState(initialIsEnded);
+  const [reopening, setReopening] = useState(false);
   const [title, setTitle] = useState<string | null>(meetingTitle ?? null);
   const [micLevel, setMicLevel] = useState(0);
   const [virtualBg, setVirtualBg] = useState<ReturnType<typeof loadDevicePreferences>["virtualBg"]>("none");
@@ -87,6 +93,8 @@ export function PreJoinLobby({
       .then((d) => {
         if (d?.meeting?.hasPasscode) setHasPasscode(true);
         if (d?.meeting?.title) setTitle(d.meeting.title);
+        if (d?.meeting?.endedAt) setIsEnded(true);
+        else if (d?.meeting) setIsEnded(false);
       })
       .catch(() => {});
   }, [room]);
@@ -516,6 +524,38 @@ export function PreJoinLobby({
               <p className="mt-4 text-[12.5px] text-amber">{mediaError}</p>
             )}
 
+            {isEnded && (
+              <div
+                role="alert"
+                className="mt-4 rounded-[10px] bg-amber/12 p-3 text-[12.5px] text-studio-text shadow-[inset_0_0_0_1px_rgba(245,185,66,0.35)] space-y-2.5"
+              >
+                <p>
+                  This meeting has been ended by the host.
+                  {initialRole === "host" && onReopen
+                    ? " Reopen it to allow participants to rejoin."
+                    : ""}
+                </p>
+                {initialRole === "host" && onReopen && (
+                  <button
+                    type="button"
+                    disabled={reopening}
+                    onClick={async () => {
+                      setReopening(true);
+                      try {
+                        await onReopen();
+                        setIsEnded(false);
+                      } finally {
+                        setReopening(false);
+                      }
+                    }}
+                    className="h-9 rounded-[8px] bg-studio-text px-3.5 text-[12.5px] font-medium text-studio-deep disabled:opacity-50 cursor-pointer"
+                  >
+                    {reopening ? "Reopening..." : "Reopen meeting"}
+                  </button>
+                )}
+              </div>
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -527,7 +567,7 @@ export function PreJoinLobby({
                     <p className="text-studio-text">{error}</p>
                     {errorCode === "LIVEKIT_NOT_CONFIGURED" && (
                       <p className="mt-1.5 font-mono text-[11px] text-studio-secondary">
-                        Copy .env.example to .env.local and add your free LiveKit Cloud keys.
+                        Copy .env.example to .env.local and add your LiveKit Cloud keys.
                       </p>
                     )}
                   </div>
@@ -537,10 +577,14 @@ export function PreJoinLobby({
 
             <button
               type="submit"
-              disabled={joining || !name.trim()}
+              disabled={joining || !name.trim() || isEnded}
               className="mt-6 inline-flex h-11 w-full items-center justify-center rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep transition-[background-color,transform,opacity] duration-150 hover:bg-white active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              {joining ? "Connecting to room..." : "Join room"}
+              {isEnded
+                ? "Meeting ended"
+                : joining
+                ? "Connecting to room..."
+                : "Join room"}
             </button>
           </form>
         </div>

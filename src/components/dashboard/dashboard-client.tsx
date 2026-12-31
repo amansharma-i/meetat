@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo, useState, FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Activity,
+  Ban,
   Bell,
   Calendar,
   CalendarPlus,
@@ -14,6 +15,7 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   Home,
   LayoutDashboard,
@@ -21,11 +23,14 @@ import {
   LogOut,
   Plus,
   Radio,
+  RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Sparkles,
   Trash2,
   Unlock,
+  Upload,
   User,
   UserPlus,
   Users,
@@ -44,12 +49,16 @@ import { cn, MIN_PASSCODE_LENGTH, sanitizeRoomCode } from "@/lib/utils";
 import { buildIcsInvite, downloadTextFile } from "@/lib/video-effects";
 import type {
   ActivityLogRecord,
+  ClientMeetingRecord,
   MeetingRecurrence,
-  MeetingRecord,
   NotificationRecord,
   RecordingRecord,
   SummaryRecord,
 } from "@/lib/store";
+
+type ClientRecordingRecord = RecordingRecord & {
+  downloadUrl?: string | null;
+};
 
 type PublicUser = {
   id: string;
@@ -107,16 +116,18 @@ export function DashboardClient({
   initialActivity,
 }: {
   user: PublicUser;
-  initialMeetings: MeetingRecord[];
-  initialRecordings: RecordingRecord[];
+  initialMeetings: ClientMeetingRecord[];
+  initialRecordings: ClientRecordingRecord[];
   initialSummaries: SummaryRecord[];
   initialNotifications: NotificationRecord[];
   initialActivity: ActivityLogRecord[];
 }) {
   const router = useRouter();
+  const avatarFileRef = useRef<HTMLInputElement | null>(null);
   const [tab, setTab] = useState<DashTab>("overview");
-  const [meetings, setMeetings] = useState<MeetingRecord[]>(initialMeetings);
-  const [recordings, setRecordings] = useState<RecordingRecord[]>(initialRecordings);
+  const [meetings, setMeetings] = useState<ClientMeetingRecord[]>(initialMeetings);
+  const [recordings, setRecordings] = useState<ClientRecordingRecord[]>(initialRecordings);
+  const [refreshingRecs, setRefreshingRecs] = useState(false);
   const [summaries, setSummaries] = useState<SummaryRecord[]>(initialSummaries);
   const [notifications, setNotifications] =
     useState<NotificationRecord[]>(initialNotifications);
@@ -131,6 +142,7 @@ export function DashboardClient({
   const [profileName, setProfileName] = useState(user.name);
   const [profileAvatarUrl, setProfileAvatarUrl] = useState(user.avatarUrl || "");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [detectedTz, setDetectedTz] = useState(DEFAULT_TIMEZONE);
 
   // Modals: Join Room & Advanced Schedule Room
   const [joinOpen, setJoinOpen] = useState(false);
@@ -141,7 +153,7 @@ export function DashboardClient({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<"meeting" | "webinar">("meeting");
-  const [deleteTarget, setDeleteTarget] = useState<MeetingRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ClientMeetingRecord | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [editingRoomCode, setEditingRoomCode] = useState<string | null>(null);
 
@@ -166,9 +178,38 @@ export function DashboardClient({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Co-host quick add per room
-  const [coHostDialogRoom, setCoHostDialogRoom] = useState<MeetingRecord | null>(null);
+  // Co-host & Bans dialogs per room
+  const [coHostDialogRoom, setCoHostDialogRoom] = useState<ClientMeetingRecord | null>(null);
   const [coHostAddEmail, setCoHostAddEmail] = useState("");
+  const [bansDialogRoom, setBansDialogRoom] = useState<ClientMeetingRecord | null>(null);
+
+  useEffect(() => {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz) setDetectedTz(tz);
+    } catch {
+      // Fall back to default timezone.
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (joinOpen) setJoinOpen(false);
+      else if (scheduleOpen) setScheduleOpen(false);
+      else if (deleteTarget) setDeleteTarget(null);
+      else if (coHostDialogRoom) setCoHostDialogRoom(null);
+      else if (bansDialogRoom) setBansDialogRoom(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [joinOpen, scheduleOpen, deleteTarget, coHostDialogRoom, bansDialogRoom]);
+
+  const timezoneOptions = useMemo(() => {
+    return TIMEZONES.includes(detectedTz)
+      ? TIMEZONES
+      : [detectedTz, ...TIMEZONES];
+  }, [detectedTz]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -207,7 +248,7 @@ export function DashboardClient({
     setMode("meeting");
     setScheduledAt("");
     setDurationMinutes(60);
-    setTimezone(DEFAULT_TIMEZONE);
+    setTimezone(detectedTz);
     setRecurrence("none");
     setPasscode("");
     setCoHostsInput("");
@@ -222,7 +263,7 @@ export function DashboardClient({
     setScheduleOpen(true);
   };
 
-  const openEditSchedule = (m: MeetingRecord) => {
+  const openEditSchedule = (m: ClientMeetingRecord) => {
     setEditingRoomCode(m.roomCode);
     setTitle(m.title);
     setDescription(m.description || "");
@@ -402,7 +443,7 @@ export function DashboardClient({
     }
   };
 
-  const handleCopyInvite = async (m: MeetingRecord) => {
+  const handleCopyInvite = async (m: ClientMeetingRecord) => {
     const url = `${window.location.origin}/room/${m.roomCode}${
       m.mode === "webinar" ? "?mode=webinar" : ""
     }`;
@@ -411,7 +452,7 @@ export function DashboardClient({
       m.scheduledAt ? `When: ${new Date(m.scheduledAt).toLocaleString()} (${m.timezone || "UTC"})` : "Type: Instant Room",
       `Room code: ${m.roomCode}`,
       `Join: ${url}`,
-      m.passcodeHash ? "Note: Passcode required (shared separately by host)." : "Passcode: None required",
+      m.hasPasscode ? "Note: Passcode required (shared separately by host)." : "Passcode: None required",
     ].join("\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -424,7 +465,7 @@ export function DashboardClient({
     }
   };
 
-  const handleExportIcs = (m: MeetingRecord) => {
+  const handleExportIcs = (m: ClientMeetingRecord) => {
     const url = `${window.location.origin}/room/${m.roomCode}${
       m.mode === "webinar" ? "?mode=webinar" : ""
     }`;
@@ -441,7 +482,7 @@ export function DashboardClient({
     showToast("Calendar invite (.ics) downloaded.");
   };
 
-  const toggleLock = async (m: MeetingRecord) => {
+  const toggleLock = async (m: ClientMeetingRecord) => {
     try {
       const res = await fetch(`/api/meetings/${m.roomCode}`, {
         method: "PATCH",
@@ -463,7 +504,30 @@ export function DashboardClient({
     }
   };
 
-  const removePasscode = async (m: MeetingRecord) => {
+  const reopenMeeting = async (m: ClientMeetingRecord) => {
+    try {
+      const res = await fetch(`/api/meetings/${m.roomCode}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endedAt: null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.meeting) {
+        showToast(data.error || "Could not reopen meeting.");
+        return;
+      }
+      setMeetings((prev) =>
+        prev.map((item) => (item.id === m.id ? data.meeting : item))
+      );
+      studioSound.play("notification");
+      showToast("Meeting reopened and ready for participants.");
+      void refreshAux();
+    } catch {
+      showToast("Network error while reopening meeting.");
+    }
+  };
+
+  const removePasscode = async (m: ClientMeetingRecord) => {
     try {
       const res = await fetch(`/api/meetings/${m.roomCode}`, {
         method: "PATCH",
@@ -484,7 +548,55 @@ export function DashboardClient({
     }
   };
 
-  const handleDeleteMeeting = async (m: MeetingRecord) => {
+  const handleUnban = async (
+    room: ClientMeetingRecord,
+    entry: { email?: string; name: string }
+  ) => {
+    try {
+      const res = await fetch(`/api/meetings/${room.roomCode}/host`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "unban",
+          email: entry.email,
+          name: entry.name,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.meeting) {
+        setMeetings((prev) =>
+          prev.map((m) => (m.id === data.meeting.id ? data.meeting : m))
+        );
+        setBansDialogRoom(data.meeting);
+        showToast(`${entry.name} has been unbanned.`);
+        void refreshAux();
+      } else {
+        showToast(data.error || "Could not unban participant.");
+      }
+    } catch {
+      showToast("Network error while unbanning participant.");
+    }
+  };
+
+  const refreshRecordings = async () => {
+    setRefreshingRecs(true);
+    try {
+      const res = await fetch("/api/recordings");
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.recordings)) {
+        setRecordings(data.recordings);
+        showToast("Recording statuses refreshed.");
+      } else {
+        showToast(data.error || "Could not refresh recordings.");
+      }
+    } catch {
+      showToast("Network error while refreshing recordings.");
+    } finally {
+      setRefreshingRecs(false);
+    }
+  };
+
+  const handleDeleteMeeting = async (m: ClientMeetingRecord) => {
     try {
       const res = await fetch(`/api/meetings/${m.roomCode}`, {
         method: "DELETE",
@@ -983,7 +1095,25 @@ export function DashboardClient({
                         Your always-ready room URL for quick 1:1 or team drop-ins.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              `${window.location.origin}/room/${personalRoomCode}`
+                            );
+                            studioSound.play("click");
+                            showToast("Personal room invite link copied.");
+                          } catch {
+                            showToast("Could not copy link.");
+                          }
+                        }}
+                        className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] cursor-pointer"
+                      >
+                        <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        Copy PMI link
+                      </button>
                       <button
                         type="button"
                         onClick={() => openCreateModal("webinar")}
@@ -1125,12 +1255,17 @@ export function DashboardClient({
                             )}
                             {m.mode}
                           </span>
+                          {m.endedAt && (
+                            <span className="rounded-[6px] bg-amber/15 px-2 py-0.5 font-mono text-[11px] text-amber">
+                              Ended
+                            </span>
+                          )}
                           {m.locked && (
                             <span className="rounded-[6px] bg-danger-soft px-2 py-0.5 font-mono text-[11px] text-danger">
                               Locked
                             </span>
                           )}
-                          {m.passcodeHash && (
+                          {m.hasPasscode && (
                             <button
                               type="button"
                               onClick={() => void removePasscode(m)}
@@ -1138,6 +1273,16 @@ export function DashboardClient({
                               className="rounded-[6px] bg-signal-dim px-2 py-0.5 font-mono text-[11px] text-signal cursor-pointer hover:opacity-80"
                             >
                               Passcode ×
+                            </button>
+                          )}
+                          {m.hostId === user.id && m.bannedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setBansDialogRoom(m)}
+                              className="inline-flex items-center gap-1 rounded-[6px] bg-danger-soft px-2 py-0.5 font-mono text-[11px] text-danger cursor-pointer hover:opacity-85"
+                            >
+                              <Ban className="h-3 w-3" />
+                              {m.bannedCount} banned
                             </button>
                           )}
                           {m.waitingRoom && (
@@ -1232,12 +1377,23 @@ export function DashboardClient({
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         )}
-                        <Link
-                          href={m.mode === "webinar" ? `/room/${m.roomCode}?mode=webinar` : `/room/${m.roomCode}`}
-                          className="inline-flex h-9 items-center justify-center rounded-[8px] bg-studio-text px-4 text-[12.5px] font-medium text-studio-deep hover:opacity-90"
-                        >
-                          Start
-                        </Link>
+                        {m.endedAt && m.hostId === user.id ? (
+                          <button
+                            type="button"
+                            onClick={() => void reopenMeeting(m)}
+                            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] bg-signal-dim px-3.5 text-[12.5px] font-medium text-signal cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Reopen
+                          </button>
+                        ) : (
+                          <Link
+                            href={m.mode === "webinar" ? `/room/${m.roomCode}?mode=webinar` : `/room/${m.roomCode}`}
+                            className="inline-flex h-9 items-center justify-center rounded-[8px] bg-studio-text px-4 text-[12.5px] font-medium text-studio-deep hover:opacity-90"
+                          >
+                            Start
+                          </Link>
+                        )}
                       </div>
                     </article>
                   ))}
@@ -1262,11 +1418,22 @@ export function DashboardClient({
           {/* RECORDINGS */}
           {tab === "recordings" && (
             <div className="space-y-4">
-              <div>
-                <h2 className="text-[20px] font-medium">Cloud &amp; studio recordings</h2>
-                <p className="mt-1 text-[14px] text-studio-secondary">
-                  Recordings captured to Backblaze B2 appear here. You can also record locally directly from any meeting room.
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-[20px] font-medium">Cloud &amp; studio recordings</h2>
+                  <p className="mt-1 text-[14px] text-studio-secondary">
+                    Recordings captured to Backblaze B2 appear here with signed playback/download links once finalized.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={refreshingRecs}
+                  onClick={() => void refreshRecordings()}
+                  className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", refreshingRecs && "animate-spin")} />
+                  Refresh status
+                </button>
               </div>
               {recordings.length === 0 ? (
                 <div className="rounded-[18px] glass-tile p-12 text-center">
@@ -1278,7 +1445,16 @@ export function DashboardClient({
                 </div>
               ) : (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {recordings.map((rec) => (
+                  {recordings.map((rec) => {
+                    const sizeMb =
+                      rec.sizeBytes && rec.sizeBytes > 0
+                        ? `${(rec.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : null;
+                    const dur =
+                      rec.durationSeconds && rec.durationSeconds > 0
+                        ? `${Math.floor(rec.durationSeconds / 60)}m ${rec.durationSeconds % 60}s`
+                        : null;
+                    return (
                     <div
                       key={rec.id}
                       className="rounded-[16px] glass-tile p-5 flex flex-col justify-between gap-4"
@@ -1291,6 +1467,8 @@ export function DashboardClient({
                               "rounded-[6px] px-2 py-0.5 font-mono text-[10.5px] uppercase",
                               rec.status === "ready"
                                 ? "bg-signal-dim text-signal"
+                                : rec.status === "recording"
+                                ? "bg-amber/15 text-amber"
                                 : "bg-danger-soft text-danger"
                             )}
                           >
@@ -1300,8 +1478,27 @@ export function DashboardClient({
                         <p className="mt-1 font-mono text-[12px] text-studio-muted">
                           {rec.roomCode} · {new Date(rec.createdAt).toLocaleString()}
                         </p>
+                        {(dur || sizeMb) && (
+                          <p className="mt-1 font-mono text-[11.5px] text-studio-secondary">
+                            {[dur, sizeMb].filter(Boolean).join(" · ")}
+                          </p>
+                        )}
+                        {rec.status === "failed" && rec.error && (
+                          <p className="mt-1.5 text-[12px] text-danger">{rec.error}</p>
+                        )}
                       </div>
-                      <div className="flex justify-end gap-2">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {rec.status === "ready" && rec.downloadUrl && (
+                          <a
+                            href={rec.downloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-studio-text px-3 text-[12px] font-medium text-studio-deep hover:opacity-90"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Watch / Download
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={async () => {
@@ -1328,7 +1525,8 @@ export function DashboardClient({
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1702,15 +1900,48 @@ export function DashboardClient({
 
                 <div>
                   <label className="block text-[13px] font-medium text-studio-secondary">
-                    Avatar image URL (auto-filled from Google / GitHub)
+                    Avatar image URL or upload (auto-filled from Google / GitHub)
                   </label>
-                  <input
-                    type="url"
-                    value={profileAvatarUrl}
-                    onChange={(e) => setProfileAvatarUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--line-subtle)]"
-                  />
+                  <div className="mt-1.5 flex gap-2">
+                    <input
+                      type="text"
+                      value={profileAvatarUrl}
+                      onChange={(e) => setProfileAvatarUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="h-10 flex-1 rounded-[9px] bg-studio-deep/85 px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--line-subtle)]"
+                    />
+                    <input
+                      ref={avatarFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file) return;
+                        if (file.size > 180_000) {
+                          showToast("Choose a PNG, JPG, or WebP image under 180 KB.");
+                          return;
+                        }
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === "string") {
+                            setProfileAvatarUrl(reader.result);
+                            showToast("Image loaded — click Save profile to apply.");
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => avatarFileRef.current?.click()}
+                      className="glass-control inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[9px] px-3 text-[12.5px] font-medium cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-signal" />
+                      Upload
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
@@ -1924,7 +2155,7 @@ export function DashboardClient({
                   onChange={(e) => setTimezone(e.target.value)}
                   className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 text-[13px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
                 >
-                  {TIMEZONES.map((tz) => (
+                  {timezoneOptions.map((tz) => (
                     <option key={tz} value={tz}>
                       {tz}
                     </option>
@@ -2119,6 +2350,70 @@ export function DashboardClient({
               >
                 Delete meeting
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BANNED PARTICIPANTS MODAL */}
+      {bansDialogRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bans-dialog-title"
+            className="w-full max-w-[460px] rounded-[18px] glass-panel-strong p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-mono text-[11px] text-danger">Room bans</p>
+                <h2 id="bans-dialog-title" className="text-[18px] font-medium">
+                  {bansDialogRoom.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBansDialogRoom(null)}
+                aria-label="Close banned users dialog"
+                className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-hairline rounded-[10px] bg-studio-deep/60">
+              {(bansDialogRoom.bannedEntries ?? []).length === 0 ? (
+                <p className="p-3.5 text-[13px] text-studio-muted">
+                  No participants are currently banned from this room.
+                </p>
+              ) : (
+                (bansDialogRoom.bannedEntries ?? []).map((entry, idx) => (
+                  <div
+                    key={`${entry.email || entry.name}-${idx}`}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[13px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-studio-text">{entry.name}</p>
+                      {entry.email && (
+                        <p className="truncate font-mono text-[11px] text-studio-muted">
+                          {entry.email}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleUnban(bansDialogRoom, {
+                          email: entry.email,
+                          name: entry.name,
+                        })
+                      }
+                      className="glass-control shrink-0 rounded-[7px] px-2.5 py-1 text-[12px] font-medium text-signal cursor-pointer"
+                    >
+                      Unban
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

@@ -4,7 +4,20 @@ import {
   getClientIp,
   inspectPayloadForAttack,
   recordStrike,
+  type RateLimitResult,
 } from "@/lib/security/defense";
+
+export function buildRateLimitHeaders(rl: RateLimitResult): HeadersInit {
+  const headers: Record<string, string> = {
+    "X-RateLimit-Limit": String(rl.limit),
+    "X-RateLimit-Remaining": String(rl.remaining),
+    "X-RateLimit-Reset": String(rl.resetAt),
+  };
+  if (!rl.allowed) {
+    headers["Retry-After"] = String(rl.retryAfterSeconds);
+  }
+  return headers;
+}
 
 export async function guardApiRequest(
   request: NextRequest,
@@ -31,21 +44,31 @@ export async function guardApiRequest(
     }
   }
 
-  const rl = checkRateLimit(ip, options.bucket, options.maxRequests, options.windowMs);
+  const rl = checkRateLimit(
+    ip,
+    options.bucket,
+    options.maxRequests,
+    options.windowMs
+  );
   if (!rl.allowed) {
-    await recordStrike(
+    // Log asynchronously so a slow/unreachable database never delays or breaks HTTP 429 responses.
+    void recordStrike(
       ip,
       "rate_limit",
       pathName,
       `Exceeded ${options.maxRequests} requests on ${options.bucket}`,
       2
-    );
+    ).catch(() => {});
     return NextResponse.json(
       {
         error: "Too many requests. Please wait a moment and try again.",
         code: "RATE_LIMITED",
+        retryAfterSeconds: rl.retryAfterSeconds,
       },
-      { status: 429 }
+      {
+        status: 429,
+        headers: buildRateLimitHeaders(rl),
+      }
     );
   }
 

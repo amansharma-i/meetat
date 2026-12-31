@@ -24,8 +24,11 @@ export default function CookiesPage() {
             <p className="mt-2">
               <code className="font-mono text-studio-text">meetat_session</code> keeps you
               signed in securely via HTTP-only, SameSite=Lax storage.{" "}
-              <code className="font-mono text-studio-text">meetat_oauth_state</code> protects
-              Google and GitHub sign-in flows against CSRF attacks.
+              <code className="font-mono text-studio-text">meetat_oauth_state_google</code> and{" "}
+              <code className="font-mono text-studio-text">meetat_oauth_state_github</code> protect
+              OAuth sign-in flows against CSRF attacks, and{" "}
+              <code className="font-mono text-studio-text">meetat_2fa_challenge</code> holds
+              short-lived two-factor verification challenges.
             </p>
           </section>
           <section>

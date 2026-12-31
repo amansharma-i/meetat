@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/store";
 import { generateOtpCode, hashToken } from "@/lib/auth/crypto";
 import { sendPasswordResetEmail } from "@/lib/auth/email";
-import { guardApiRequest } from "@/lib/security/guard";
+import { buildRateLimitHeaders, guardApiRequest } from "@/lib/security/guard";
 import { checkRateLimit, getClientIp } from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
+  /\/+$/,
+  ""
+);
 
 export async function POST(request: NextRequest) {
   try {
@@ -27,17 +30,33 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
     }
 
-    // Per-email throttle applied before the user lookup to avoid account enumeration.
-    const emailLimit = checkRateLimit(
+    // Per-IP+email and global per-email throttles run before user lookup to prevent
+    // both reset-email bombing (even across rotating IPs) and account enumeration.
+    const emailIpLimit = checkRateLimit(
       `${getClientIp(request.headers)}:${email}`,
-      "forgot-password-email",
-      4,
+      "forgot-password-email-ip",
+      3,
       10 * 60 * 1000
     );
-    if (!emailLimit.allowed) {
+    const emailGlobalLimit = checkRateLimit(
+      email,
+      "forgot-password-email-global",
+      5,
+      10 * 60 * 1000
+    );
+    const activeLimit = !emailIpLimit.allowed
+      ? emailIpLimit
+      : !emailGlobalLimit.allowed
+      ? emailGlobalLimit
+      : null;
+    if (activeLimit) {
       return NextResponse.json(
-        { error: "Too many reset requests for this email. Please wait a few minutes." },
-        { status: 429 }
+        {
+          error: "Too many reset requests for this email. Please wait before trying again.",
+          code: "EMAIL_RATE_LIMITED",
+          retryAfterSeconds: activeLimit.retryAfterSeconds,
+        },
+        { status: 429, headers: buildRateLimitHeaders(activeLimit) }
       );
     }
 

@@ -104,7 +104,15 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("passkeys").createIndex({ userId: 1 }),
     db.collection("sessions").createIndex({ tokenHash: 1 }, { unique: true }),
     db.collection("sessions").createIndex({ userId: 1 }),
+    db.collection("sessions").createIndex(
+      { expiresAtDate: 1 },
+      { name: "ttl_sessions", expireAfterSeconds: 0 }
+    ),
     db.collection("tokens").createIndex({ email: 1, purpose: 1 }),
+    db.collection("tokens").createIndex(
+      { expiresAtDate: 1 },
+      { name: "ttl_tokens", expireAfterSeconds: 0 }
+    ),
     db.collection("meetings").createIndex({ roomCode: 1 }, { unique: true }),
     db.collection("meetings").createIndex({ hostId: 1 }),
     ensureUniqueIndexSafe(
@@ -116,6 +124,10 @@ async function ensureIndexes(db: Db): Promise<void> {
         roomCode: { $type: "string" },
         id: { $type: "string" },
       }
+    ),
+    db.collection("waitingRoom").createIndex(
+      { createdAtDate: 1 },
+      { name: "ttl_waiting_room", expireAfterSeconds: 7 * 24 * 60 * 60 }
     ),
     db.collection("recordings").createIndex({ hostId: 1 }),
     db.collection("recordings").createIndex({ roomCode: 1 }),
@@ -136,12 +148,19 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("securityBans").createIndex({ ip: 1 }, { unique: true }),
     db.collection("securityEvents").createIndex({ timestamp: -1 }),
     db.collection("securityEvents").createIndex({ ip: 1 }),
+    db.collection("securityEvents").createIndex(
+      { createdAtDate: 1 },
+      { name: "ttl_security_events", expireAfterSeconds: 30 * 24 * 60 * 60 }
+    ),
   ]);
 }
 
 function createConnection(): MongoCache {
   const uri = process.env.MONGODB_URI?.trim() || DEFAULT_URI;
-  const client = new MongoClient(uri);
+  const client = new MongoClient(uri, {
+    serverSelectionTimeoutMS: 8_000,
+    connectTimeoutMS: 8_000,
+  });
   const dbPromise = client
     .connect()
     .then(async (connected) => {

@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TrackSource, TrackType } from "livekit-server-sdk";
 import { getCurrentUserRecord } from "@/lib/auth/session";
-import { db, type MeetingRecord } from "@/lib/store";
+import { db, serializeMeetingForUser, type MeetingRecord } from "@/lib/store";
 import { sanitizeRoomCode } from "@/lib/utils";
 import { sendMeetingInviteEmail } from "@/lib/auth/email";
 import { guardApiRequest } from "@/lib/security/guard";
+import { checkRateLimit } from "@/lib/security/defense";
 import { getRoomServiceClient } from "@/lib/livekit-admin";
 
 export const runtime = "nodejs";
@@ -69,6 +70,56 @@ function moderatorLevel(
   return null;
 }
 
+async function syncParticipantRoleInLiveKit(
+  roomCode: string,
+  participantIdentity: string,
+  currentMetadata: string | undefined,
+  nextRole: "host" | "cohost" | "participant",
+  mode: "meeting" | "webinar"
+) {
+  const svc = getRoomServiceClient();
+  if (!svc) return;
+  try {
+    const meta = parseParticipantMeta(currentMetadata);
+    const updatedMeta = JSON.stringify({ ...meta, role: nextRole });
+    const isMod = nextRole === "host" || nextRole === "cohost";
+    await svc.updateParticipant(roomCode, participantIdentity, updatedMeta, {
+      canPublish: mode === "meeting" || isMod,
+      canSubscribe: true,
+      canPublishData: true,
+    });
+  } catch {
+    // Non-fatal: participant may have already disconnected.
+  }
+}
+
+async function syncCoHostRoleByEmail(
+  roomCode: string,
+  email: string,
+  nextRole: "cohost" | "participant",
+  mode: "meeting" | "webinar"
+) {
+  const svc = getRoomServiceClient();
+  if (!svc) return;
+  try {
+    const list = await svc.listParticipants(roomCode);
+    const match = list.find(
+      (p) => parseParticipantMeta(p.metadata).email?.toLowerCase() === email.toLowerCase()
+    );
+    if (match) {
+      await syncParticipantRoleInLiveKit(
+        roomCode,
+        match.identity,
+        match.metadata,
+        nextRole,
+        mode
+      );
+    }
+  } catch {
+    // Room may not have active LiveKit peers yet.
+  }
+}
+
 function isAudioTrack(track: { source: TrackSource; type: TrackType }): boolean {
   return track.source === TrackSource.MICROPHONE || track.type === TrackType.AUDIO;
 }
@@ -130,7 +181,10 @@ export async function POST(
       detail: `${updated?.locked ? "Locked" : "Unlocked"} room ${clean}`,
       roomCode: clean,
     });
-    return NextResponse.json({ ok: true, meeting: updated });
+    return NextResponse.json({
+      ok: true,
+      meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+    });
   }
 
   if (body.action === "toggle_lobby") {
@@ -142,7 +196,10 @@ export async function POST(
       detail: `${updated?.waitingRoom ? "Enabled" : "Disabled"} waiting room for ${clean}`,
       roomCode: clean,
     });
-    return NextResponse.json({ ok: true, meeting: updated });
+    return NextResponse.json({
+      ok: true,
+      meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+    });
   }
 
   if (body.action === "toggle_screen_lock") {
@@ -156,7 +213,10 @@ export async function POST(
       detail: `${updated?.screenShareLocked ? "Locked" : "Unlocked"} screen sharing in ${clean}`,
       roomCode: clean,
     });
-    return NextResponse.json({ ok: true, meeting: updated });
+    return NextResponse.json({
+      ok: true,
+      meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+    });
   }
 
   if (body.action === "add_cohost") {
@@ -200,18 +260,25 @@ export async function POST(
       });
     }
 
-    sendMeetingInviteEmail({
-      to: email,
-      title: meeting.title,
-      roomCode: clean,
-      joinUrl,
-      hostName: user.name,
-      role: "co-host",
-      scheduledAt: meeting.scheduledAt,
-      hasPasscode: Boolean(meeting.passcodeHash),
-    }).catch(() => {});
+    await syncCoHostRoleByEmail(clean, email, "cohost", meeting.mode);
 
-    return NextResponse.json({ ok: true, meeting: updated });
+    if (checkRateLimit(email, "meeting-invite-email", 5, 10 * 60 * 1000).allowed) {
+      sendMeetingInviteEmail({
+        to: email,
+        title: meeting.title,
+        roomCode: clean,
+        joinUrl,
+        hostName: user.name,
+        role: "co-host",
+        scheduledAt: meeting.scheduledAt,
+        hasPasscode: Boolean(meeting.passcodeHash),
+      }).catch(() => {});
+    }
+
+    return NextResponse.json({
+      ok: true,
+      meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+    });
   }
 
   if (body.action === "remove_cohost") {
@@ -224,6 +291,7 @@ export async function POST(
     const email = (body.email ?? "").trim().toLowerCase();
     const list = (meeting.coHostEmails ?? []).filter((e) => e.toLowerCase() !== email);
     const updated = await db.updateMeeting(clean, { coHostEmails: list });
+    await syncCoHostRoleByEmail(clean, email, "participant", meeting.mode);
     await db.logActivity({
       userId: user.id,
       category: "cohost",
@@ -231,7 +299,10 @@ export async function POST(
       detail: `Removed ${email} from co-hosts on ${clean}`,
       roomCode: clean,
     });
-    return NextResponse.json({ ok: true, meeting: updated });
+    return NextResponse.json({
+      ok: true,
+      meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+    });
   }
 
   if (body.action === "unban") {
@@ -264,7 +335,10 @@ export async function POST(
       detail: `Unbanned ${body.email || body.name || "participant"} from ${clean}`,
       roomCode: clean,
     });
-    return NextResponse.json({ ok: true, meeting: updated });
+    return NextResponse.json({
+      ok: true,
+      meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+    });
   }
 
   const svc = getRoomServiceClient();
@@ -351,6 +425,28 @@ export async function POST(
         coHostEmails: nextCoHosts,
       });
 
+      // Immediately update live LiveKit metadata so peers honor the new host's
+      // moderator DataChannel controls without requiring a reconnect.
+      await syncParticipantRoleInLiveKit(
+        clean,
+        found.identity,
+        found.metadata,
+        "host",
+        meeting.mode
+      );
+      const prevHostPeer = list.find(
+        (p) => parseParticipantMeta(p.metadata).userId === user.id
+      );
+      if (prevHostPeer) {
+        await syncParticipantRoleInLiveKit(
+          clean,
+          prevHostPeer.identity,
+          prevHostPeer.metadata,
+          "participant",
+          meeting.mode
+        );
+      }
+
       await db.logActivity({
         userId: user.id,
         category: "cohost",
@@ -362,7 +458,7 @@ export async function POST(
       return NextResponse.json({
         ok: true,
         persisted: true,
-        meeting: updated,
+        meeting: updated ? serializeMeetingForUser(updated, targetUser.id) : null,
         targetName,
       });
     }
@@ -510,7 +606,10 @@ export async function POST(
         detail: `Banned ${targetName}${targetEmail ? ` (${targetEmail})` : ""} from ${clean}`,
         roomCode: clean,
       });
-      return NextResponse.json({ ok: true, meeting: updated });
+      return NextResponse.json({
+        ok: true,
+        meeting: updated ? serializeMeetingForUser(updated, user.id) : null,
+      });
     }
 
     return NextResponse.json({ error: "Unknown action." }, { status: 400 });

@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUserRecord } from "@/lib/auth/session";
-import { db, type MeetingRecurrence } from "@/lib/store";
+import { db, serializeMeetingForUser, type MeetingRecurrence } from "@/lib/store";
 import { generateRoomCode, sanitizeRoomCode, validatePasscode } from "@/lib/utils";
 import { hashToken } from "@/lib/auth/crypto";
 import { sendMeetingInviteEmail } from "@/lib/auth/email";
 import { guardApiRequest } from "@/lib/security/guard";
+import { checkRateLimit } from "@/lib/security/defense";
 
 export const runtime = "nodejs";
 
@@ -27,13 +28,21 @@ function normalizeEmails(input: unknown): string[] {
   ).slice(0, 20);
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "meetings-list",
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const user = await getCurrentUserRecord();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const list = await db.listMeetingsByHostOrCoHost(user.id, user.email);
   return NextResponse.json({
-    meetings: await db.listMeetingsByHostOrCoHost(user.id, user.email),
+    meetings: list.map((m) => serializeMeetingForUser(m, user.id)),
   });
 }
 
@@ -174,34 +183,44 @@ export async function POST(request: NextRequest) {
           href: joinUrl,
         });
       }
-      sendMeetingInviteEmail({
-        to: email,
-        title: meeting.title,
-        roomCode: meeting.roomCode,
-        joinUrl,
-        hostName: user.name,
-        role: "co-host",
-        scheduledAt: meeting.scheduledAt,
-        hasPasscode: Boolean(meeting.passcodeHash),
-      }).catch(() => {});
+      if (checkRateLimit(email, "meeting-invite-email", 5, 10 * 60 * 1000).allowed) {
+        sendMeetingInviteEmail({
+          to: email,
+          title: meeting.title,
+          roomCode: meeting.roomCode,
+          joinUrl,
+          hostName: user.name,
+          role: "co-host",
+          scheduledAt: meeting.scheduledAt,
+          hasPasscode: Boolean(meeting.passcodeHash),
+        }).catch(() => {});
+      }
     }
 
     for (const email of inviteEmails) {
       if (coHostEmails.includes(email)) continue;
-      sendMeetingInviteEmail({
-        to: email,
-        title: meeting.title,
-        roomCode: meeting.roomCode,
-        joinUrl,
-        hostName: user.name,
-        role: "attendee",
-        scheduledAt: meeting.scheduledAt,
-        hasPasscode: Boolean(meeting.passcodeHash),
-      }).catch(() => {});
+      if (checkRateLimit(email, "meeting-invite-email", 5, 10 * 60 * 1000).allowed) {
+        sendMeetingInviteEmail({
+          to: email,
+          title: meeting.title,
+          roomCode: meeting.roomCode,
+          joinUrl,
+          hostName: user.name,
+          role: "attendee",
+          scheduledAt: meeting.scheduledAt,
+          hasPasscode: Boolean(meeting.passcodeHash),
+        }).catch(() => {});
+      }
     }
 
-    return NextResponse.json({ meeting }, { status: 201 });
+    return NextResponse.json(
+      { meeting: serializeMeetingForUser(meeting, user.id) },
+      { status: 201 }
+    );
   } catch (err) {
+    if (err instanceof SyntaxError) {
+      return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+    }
     console.error("Create meeting error:", err);
     return NextResponse.json({ error: "Could not create meeting." }, { status: 500 });
   }

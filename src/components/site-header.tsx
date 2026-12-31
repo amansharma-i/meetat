@@ -27,6 +27,7 @@ export function SiteHeader() {
   const links = [
     { href: "/#features", label: "Capabilities" },
     { href: "/#architecture", label: "Architecture" },
+    { href: "/api", label: "API" },
     { href: "/security", label: "Security" },
     { href: "/about", label: "About" },
   ];

@@ -124,6 +124,8 @@ export function RoomToolsDrawer({
   onLowerAllHands,
   onKick,
   onBan,
+  bannedEntries = [],
+  onUnban,
   onPromoteSpeaker,
   onDemoteSpeaker,
   onToggleCoHost,
@@ -183,6 +185,8 @@ export function RoomToolsDrawer({
   onLowerAllHands: () => Promise<void>;
   onKick: (identity: string) => Promise<void>;
   onBan: (identity: string, name: string) => Promise<void>;
+  bannedEntries?: Array<{ identity?: string; email?: string; name: string; bannedAt: string }>;
+  onUnban?: (entry: { email?: string; name: string }) => Promise<void>;
   onPromoteSpeaker: (identity: string) => Promise<void>;
   onDemoteSpeaker: (identity: string) => Promise<void>;
   onToggleCoHost: (identity: string) => Promise<void>;
@@ -747,6 +751,42 @@ export function RoomToolsDrawer({
               );
             })}
           </div>
+
+          {role === "host" && bannedEntries.length > 0 && (
+            <div className="rounded-[10px] bg-danger-soft/35 p-2.5 shadow-[inset_0_0_0_1px_rgba(229,72,77,0.3)] space-y-2">
+              <p className="font-mono text-[11px] text-danger">
+                Banned from room ({bannedEntries.length})
+              </p>
+              <div className="space-y-1.5">
+                {bannedEntries.map((entry, idx) => (
+                  <div
+                    key={`${entry.email || entry.name}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-[8px] bg-studio-deep/75 px-2.5 py-1.5 text-[12px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-studio-text">{entry.name}</p>
+                      {entry.email && (
+                        <p className="truncate font-mono text-[10px] text-studio-muted">
+                          {entry.email}
+                        </p>
+                      )}
+                    </div>
+                    {onUnban && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUnban({ email: entry.email, name: entry.name })
+                        }
+                        className="glass-control shrink-0 rounded-[6px] px-2 py-1 text-[10.5px] font-medium text-signal cursor-pointer"
+                      >
+                        Unban
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

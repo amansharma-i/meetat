@@ -5,7 +5,7 @@ import { createSessionCookie } from "@/lib/auth/session";
 import { guardApiRequest } from "@/lib/security/guard";
 import {
   clearAuthFailures,
-  isAuthThrottled,
+  getAuthThrottleRetryAfter,
   noteAuthFailure,
 } from "@/lib/security/defense";
 
@@ -34,10 +34,15 @@ export async function POST(request: NextRequest) {
     }
 
     const throttleKey = `otp:${email}`;
-    if (isAuthThrottled(throttleKey)) {
+    const retryAfterSeconds = getAuthThrottleRetryAfter(throttleKey);
+    if (retryAfterSeconds > 0) {
       return NextResponse.json(
-        { error: "Too many invalid codes. Request a new code and try again later." },
-        { status: 429 }
+        {
+          error: "Too many invalid codes. Request a new code and try again later.",
+          code: "RATE_LIMITED",
+          retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
       );
     }
 

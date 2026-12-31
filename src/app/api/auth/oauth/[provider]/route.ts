@@ -1,14 +1,25 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { guardApiRequest } from "@/lib/security/guard";
 
 export const runtime = "nodejs";
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
+  /\/+$/,
+  ""
+);
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ provider: string }> }
 ) {
+  const blocked = await guardApiRequest(request, {
+    bucket: "oauth-start",
+    maxRequests: 20,
+    windowMs: 60_000,
+  });
+  if (blocked) return blocked;
+
   const { provider } = await context.params;
   const state = crypto.randomBytes(16).toString("hex");
 

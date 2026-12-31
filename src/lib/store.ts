@@ -39,6 +39,7 @@ export type SessionRecord = {
   tokenHash: string;
   userId: string;
   expiresAt: string;
+  expiresAtDate?: Date;
   userAgent: string | null;
   createdAt: string;
 };
@@ -56,6 +57,7 @@ export type VerificationTokenRecord = {
   purpose: TokenPurpose;
   codeHash: string;
   expiresAt: string;
+  expiresAtDate?: Date;
   consumed: boolean;
   createdAt: string;
 };
@@ -99,6 +101,7 @@ export type WaitingEntry = {
   name: string;
   status: "waiting" | "admitted" | "denied";
   requestedAt: string;
+  createdAtDate?: Date;
   decidedAt?: string;
 };
 
@@ -109,10 +112,41 @@ export type RecordingRecord = {
   title: string;
   egressId: string | null;
   url: string | null;
+  storageKey?: string | null;
   storage?: "b2" | "local";
+  durationSeconds?: number | null;
+  sizeBytes?: number | null;
+  error?: string | null;
   status: "recording" | "ready" | "failed";
   createdAt: string;
 };
+
+export type ClientMeetingRecord = Omit<
+  MeetingRecord,
+  "passcodeHash" | "bannedEntries"
+> & {
+  hasPasscode: boolean;
+  bannedCount: number;
+  bannedEntries?: MeetingRecord["bannedEntries"];
+};
+
+export function getPersonalRoomCode(userId: string): string {
+  return `pmi-${userId.slice(0, 8).toLowerCase()}`;
+}
+
+export function serializeMeetingForUser(
+  meeting: MeetingRecord,
+  viewerUserId?: string | null
+): ClientMeetingRecord {
+  const { passcodeHash, bannedEntries, ...rest } = meeting;
+  const isHost = Boolean(viewerUserId && viewerUserId === meeting.hostId);
+  return {
+    ...rest,
+    hasPasscode: Boolean(passcodeHash),
+    bannedCount: bannedEntries?.length ?? 0,
+    ...(isHost ? { bannedEntries: bannedEntries ?? [] } : {}),
+  };
+}
 
 export type SummaryRecord = {
   id: string;
@@ -293,12 +327,16 @@ export const db = {
   },
 
   async createSession(
-    input: Omit<SessionRecord, "id" | "createdAt">
+    input: Omit<SessionRecord, "id" | "createdAt" | "expiresAtDate">
   ): Promise<SessionRecord> {
     const sessions = await col<SessionRecord>("sessions");
+    const expiresAtDate = new Date(input.expiresAt);
     const session: SessionRecord = {
       ...input,
       id: newId(),
+      expiresAtDate: Number.isNaN(expiresAtDate.getTime())
+        ? undefined
+        : expiresAtDate,
       createdAt: new Date().toISOString(),
     };
     await sessions.insertOne({ ...session });
@@ -328,7 +366,10 @@ export const db = {
   },
 
   async createToken(
-    input: Omit<VerificationTokenRecord, "id" | "createdAt" | "consumed">,
+    input: Omit<
+      VerificationTokenRecord,
+      "id" | "createdAt" | "consumed" | "expiresAtDate"
+    >,
     opts?: { replaceExisting?: boolean }
   ): Promise<VerificationTokenRecord> {
     const tokens = await col<VerificationTokenRecord>("tokens");
@@ -339,10 +380,14 @@ export const db = {
         { $set: { consumed: true } }
       );
     }
+    const expiresAtDate = new Date(input.expiresAt);
     const rec: VerificationTokenRecord = {
       ...input,
       email,
       id: newId(),
+      expiresAtDate: Number.isNaN(expiresAtDate.getTime())
+        ? undefined
+        : expiresAtDate,
       consumed: false,
       createdAt: new Date().toISOString(),
     };
@@ -474,6 +519,52 @@ export const db = {
     return (await meetings.findOne({ roomCode }, NO_ID)) ?? undefined;
   },
 
+  async ensurePersonalMeeting(user: {
+    id: string;
+    name: string;
+  }): Promise<MeetingRecord> {
+    const roomCode = getPersonalRoomCode(user.id);
+    const meetings = await col<MeetingRecord>("meetings");
+    const existing = await meetings.findOne({ roomCode }, NO_ID);
+    if (existing) return existing;
+
+    const now = new Date().toISOString();
+    const rec: MeetingRecord = {
+      id: newId(),
+      roomCode,
+      title: `${user.name}'s Personal Room`,
+      description: "Always-on personal meeting room for quick drop-ins.",
+      hostId: user.id,
+      mode: "meeting",
+      scheduledAt: null,
+      durationMinutes: 60,
+      timezone: "UTC",
+      recurrence: "none",
+      coHostEmails: [],
+      waitingRoom: true,
+      locked: false,
+      screenShareLocked: false,
+      muteOnEntry: false,
+      autoRecord: false,
+      allowFileSharing: true,
+      allowPolls: true,
+      passcodeHash: null,
+      endedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await meetings.insertOne({ ...rec });
+      return rec;
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        const raced = await meetings.findOne({ roomCode }, NO_ID);
+        if (raced) return raced;
+      }
+      throw err;
+    }
+  },
+
   async createMeeting(
     input: Omit<MeetingRecord, "id" | "createdAt" | "updatedAt">
   ): Promise<MeetingRecord> {
@@ -528,6 +619,7 @@ export const db = {
       name,
       status: "waiting",
       requestedAt: new Date().toISOString(),
+      createdAtDate: new Date(),
     };
     try {
       await waitingRoom.insertOne({ ...entry });

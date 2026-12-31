@@ -2,11 +2,12 @@ import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { AccessToken } from "livekit-server-sdk";
 import { sanitizeRoomCode } from "@/lib/utils";
-import { db } from "@/lib/store";
+import { db, getPersonalRoomCode } from "@/lib/store";
 import { getCurrentUserRecord } from "@/lib/auth/session";
 import { guardApiRequest } from "@/lib/security/guard";
 import { hashToken } from "@/lib/auth/crypto";
 import { getClientIp, recordStrike } from "@/lib/security/defense";
+import { readLiveKitConfig } from "@/lib/livekit-admin";
 
 export const runtime = "nodejs";
 
@@ -30,13 +31,6 @@ function constantTimeEquals(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function readLiveKitConfig() {
-  const url = (process.env.LIVEKIT_URL ?? "").trim().replace(/^['"]|['"]$/g, "").replace(/\/+$/, "");
-  const apiKey = (process.env.LIVEKIT_API_KEY ?? "").trim().replace(/^['"]|['"]$/g, "");
-  const apiSecret = (process.env.LIVEKIT_API_SECRET ?? "").trim().replace(/^['"]|['"]$/g, "");
-  return { url, apiKey, apiSecret };
-}
-
 export async function POST(request: NextRequest) {
   try {
     const rawText = await request.text();
@@ -48,7 +42,15 @@ export async function POST(request: NextRequest) {
     });
     if (blocked) return blocked;
 
-    const body = JSON.parse(rawText) as TokenRequestBody;
+    let body: TokenRequestBody;
+    try {
+      body = JSON.parse(rawText) as TokenRequestBody;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid request body." },
+        { status: 400 }
+      );
+    }
     const requestedRoom = sanitizeRoomCode(body.room ?? "");
     const requestedParent = sanitizeRoomCode(body.parentRoom ?? "");
     const displayName = (body.name ?? "").trim().slice(0, 64);
@@ -76,7 +78,16 @@ export async function POST(request: NextRequest) {
         : "";
     const isBreakout = Boolean(requestedParent) && /^\d{1,2}$/.test(breakoutSuffix);
     const policyRoom = isBreakout ? requestedParent : requestedRoom;
-    const meeting = await db.findMeetingByRoomCode(policyRoom);
+    let meeting = await db.findMeetingByRoomCode(policyRoom);
+
+    // Auto-provision the signed-in user's own Personal Meeting Room on first entry.
+    if (
+      !meeting &&
+      currentUser &&
+      policyRoom === getPersonalRoomCode(currentUser.id)
+    ) {
+      meeting = await db.ensurePersonalMeeting(currentUser);
+    }
 
     if (!meeting) {
       return NextResponse.json(

@@ -3,6 +3,7 @@
 import { useEffect, useState, FormEvent } from "react";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { studioSound } from "@/lib/sounds";
+import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
 
 const STORAGE_KEY = "meetat:newsletter-subscribed";
 
@@ -13,6 +14,7 @@ export function NewsletterForm() {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cooldown = useCooldown();
 
   useEffect(() => {
     try {
@@ -77,8 +79,11 @@ export function NewsletterForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: clean, recaptchaToken }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          cooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Could not subscribe right now.");
         return;
       }
@@ -123,11 +128,17 @@ export function NewsletterForm() {
         />
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || cooldown.coolingDown}
           aria-label="Subscribe to newsletter"
           className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-studio-text px-3.5 text-[12.5px] font-medium text-studio-deep disabled:opacity-50 cursor-pointer"
         >
-          <span>{loading ? "Joining..." : "Subscribe"}</span>
+          <span>
+            {cooldown.coolingDown
+              ? `Wait ${cooldown.secondsLeft}s`
+              : loading
+              ? "Joining..."
+              : "Subscribe"}
+          </span>
           <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
         </button>
       </form>

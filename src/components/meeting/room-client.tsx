@@ -453,6 +453,7 @@ export function MeetAtRoomClient({
   initialRole,
   meetingTitle,
   hasPasscode = false,
+  isEnded = false,
   isScheduledMeeting = false,
   initialPasscode = "",
   initialAvatarUrl = null,
@@ -462,6 +463,7 @@ export function MeetAtRoomClient({
   initialRole: "host" | "participant";
   meetingTitle?: string | null;
   hasPasscode?: boolean;
+  isEnded?: boolean;
   isScheduledMeeting?: boolean;
   initialPasscode?: string;
   initialAvatarUrl?: string | null;
@@ -696,11 +698,25 @@ export function MeetAtRoomClient({
         initialRole={initialRole}
         meetingTitle={meetingTitle}
         initialHasPasscode={hasPasscode}
+        initialIsEnded={isEnded}
         initialPasscode={initialPasscode}
         initialAvatarUrl={initialAvatarUrl}
         joining={joining}
         error={error}
         errorCode={errorCode}
+        onReopen={async () => {
+          const res = await fetch(`/api/meetings/${encodeURIComponent(room)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ endedAt: null }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            setError(data.error || "Could not reopen meeting.");
+            throw new Error(data.error || "Could not reopen meeting.");
+          }
+          setError(null);
+        }}
         onJoin={handleJoin}
       />
     );
@@ -799,6 +815,9 @@ function ActiveMeetingRoom({
 
   const [waitingQueue, setWaitingQueue] = useState<
     Array<{ id: string; name: string; requestedAt: string }>
+  >([]);
+  const [bannedEntries, setBannedEntries] = useState<
+    Array<{ identity?: string; email?: string; name: string; bannedAt: string }>
   >([]);
   const [captionsOn, setCaptionsOn] = useState(false);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
@@ -1781,6 +1800,8 @@ function ActiveMeetingRoom({
     notify(
       data.recording
         ? "Cloud recording started (saving to Backblaze B2)."
+        : data.finalizing
+        ? "Recording stopped — finalizing upload in Backblaze B2."
         : "Cloud recording stopped."
     );
   }, [session.room, cloudRecording, egressId, notify]);
@@ -1898,9 +1919,40 @@ function ActiveMeetingRoom({
     return null;
   }, [participants, participantsVersion]);
 
+  // Load banned list for host so they can review and unban right inside the room
+  const refreshBannedEntries = useCallback(async () => {
+    if (myRole !== "host") return;
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(session.parentRoom)}`);
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data?.meeting?.bannedEntries)) {
+        setBannedEntries(data.meeting.bannedEntries);
+      }
+    } catch {
+      // Non-fatal refresh failure.
+    }
+  }, [myRole, session.parentRoom]);
+
+  useEffect(() => {
+    if (connected && myRole === "host") {
+      void refreshBannedEntries();
+    }
+  }, [connected, myRole, refreshBannedEntries]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowReactionPicker(false);
+        setShowSoundboardPop(false);
+        setRecordMenuOpen(false);
+        setSecurityMenuOpen(false);
+        if (settingsOpen) setSettingsOpen(false);
+        else if (leaveOpen) setLeaveOpen(false);
+        else if (summary) setSummary(null);
+        return;
+      }
       if (settingsOpen || leaveOpen || summary) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -2417,6 +2469,7 @@ function ActiveMeetingRoom({
                 strokes={strokes}
                 localAuthor={localAuthor}
                 contributors={wbContributors}
+                canClear={isModerator}
                 onStroke={(stroke) => {
                   setStrokes((prev) => [...prev.slice(-1500), stroke]);
                   void publishDataPayload({ type: "wb_stroke", stroke });
@@ -2642,18 +2695,58 @@ function ActiveMeetingRoom({
               await publishDataPayload({ type: "lower_all_hands" });
             }}
             onKick={async (identity) => {
+              if (!isModerator) return;
               await publishDataPayload({ type: "kick_notice", targetId: identity, from: localName });
-              await callHostApi({ action: "kick", identity });
+              const res = await callHostApi({ action: "kick", identity }).catch(() => null);
+              if (!res || !res.ok) {
+                const data = res ? await res.json().catch(() => ({})) : {};
+                notify(data.error || "Could not remove participant.");
+                return;
+              }
               notify("Participant removed from meeting.");
             }}
             onBan={async (identity, name) => {
+              if (myRole !== "host") return;
               await publishDataPayload({ type: "ban_notice", targetId: identity, from: localName });
-              const res = await callHostApi({ action: "ban", identity, name });
-              if (res.ok) {
+              const res = await callHostApi({ action: "ban", identity, name }).catch(() => null);
+              if (res && res.ok) {
+                const data = await res.json().catch(() => ({}));
+                if (Array.isArray(data?.meeting?.bannedEntries)) {
+                  setBannedEntries(data.meeting.bannedEntries);
+                } else {
+                  void refreshBannedEntries();
+                }
                 notify(`${name} has been banned from this meeting.`);
               } else {
-                const data = await res.json().catch(() => ({}));
+                const data = res ? await res.json().catch(() => ({})) : {};
                 notify(data.error || "Could not ban participant.");
+              }
+            }}
+            bannedEntries={bannedEntries}
+            onUnban={async (entry) => {
+              if (myRole !== "host") return;
+              const res = await callHostApi({
+                action: "unban",
+                email: entry.email,
+                name: entry.name,
+              }).catch(() => null);
+              if (res && res.ok) {
+                const data = await res.json().catch(() => ({}));
+                if (Array.isArray(data?.meeting?.bannedEntries)) {
+                  setBannedEntries(data.meeting.bannedEntries);
+                } else {
+                  setBannedEntries((prev) =>
+                    prev.filter((b) =>
+                      entry.email
+                        ? b.email?.toLowerCase() !== entry.email.toLowerCase()
+                        : b.name.toLowerCase() !== entry.name.toLowerCase()
+                    )
+                  );
+                }
+                notify(`${entry.name} has been unbanned.`);
+              } else {
+                const data = res ? await res.json().catch(() => ({})) : {};
+                notify(data.error || "Could not unban participant.");
               }
             }}
             onPromoteSpeaker={async (identity) => {
@@ -3260,12 +3353,21 @@ function ActiveMeetingRoom({
                       onChange={(e) => setTransferTargetId(e.target.value)}
                       className="mt-1.5 h-10 w-full rounded-[9px] bg-studio-deep/85 px-3 text-[13px] text-studio-text shadow-[inset_0_0_0_1px_var(--line-subtle)]"
                     >
-                      <option value="">Select a participant</option>
-                      {otherParticipants.map((p) => (
-                        <option key={p.identity} value={p.identity}>
-                          {nameOverrides[p.identity] || p.name || p.identity}
-                        </option>
-                      ))}
+                      <option value="">Select a signed-in participant</option>
+                      {otherParticipants.map((p) => {
+                        const eligible = Boolean(participantEmail(p));
+                        const display = nameOverrides[p.identity] || p.name || p.identity;
+                        return (
+                          <option
+                            key={p.identity}
+                            value={p.identity}
+                            disabled={!eligible}
+                          >
+                            {display}
+                            {eligible ? "" : " (guest — must sign in)"}
+                          </option>
+                        );
+                      })}
                     </select>
                   )}
                 </div>

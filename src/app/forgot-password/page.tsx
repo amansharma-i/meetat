@@ -3,6 +3,7 @@
 import { useState, FormEvent } from "react";
 import Link from "next/link";
 import { AuthShell } from "@/components/auth/auth-card";
+import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -10,6 +11,7 @@ export default function ForgotPasswordPage() {
   const [devNotice, setDevNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cooldown = useCooldown();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -21,11 +23,15 @@ export default function ForgotPasswordPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          cooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Could not send reset email.");
         return;
       }
+      cooldown.start(60);
       setDevNotice(data.devNotice || null);
       setSent(true);
     } catch {
@@ -92,10 +98,14 @@ export default function ForgotPasswordPage() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || cooldown.coolingDown}
             className="mt-5 h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
           >
-            {loading ? "Sending..." : "Send reset code"}
+            {cooldown.coolingDown
+              ? `Try again in ${cooldown.secondsLeft}s`
+              : loading
+              ? "Sending..."
+              : "Send reset code"}
           </button>
 
           <p className="mt-5 text-center text-[13px] text-studio-muted">

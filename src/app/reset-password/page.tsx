@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2 } from "lucide-react";
 import { AuthShell } from "@/components/auth/auth-card";
+import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
 
 function ResetFormInner() {
   const params = useSearchParams();
@@ -14,6 +15,7 @@ function ResetFormInner() {
   const [done, setDone] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cooldown = useCooldown();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -25,8 +27,11 @@ function ResetFormInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, code, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          cooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Could not reset password.");
         return;
       }
@@ -134,10 +139,14 @@ function ResetFormInner() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || cooldown.coolingDown}
             className="h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
           >
-            {loading ? "Updating..." : "Update password"}
+            {cooldown.coolingDown
+              ? `Try again in ${cooldown.secondsLeft}s`
+              : loading
+              ? "Updating..."
+              : "Update password"}
           </button>
         </form>
       )}

@@ -7,6 +7,7 @@ import { AlertCircle, Fingerprint, ShieldCheck } from "lucide-react";
 import { AuthShell, OAuthButtons } from "@/components/auth/auth-card";
 import { studioSound } from "@/lib/sounds";
 import { loginWithPasskey } from "@/lib/webauthn-client";
+import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
 
 function LoginFormInner() {
   const router = useRouter();
@@ -22,6 +23,8 @@ function LoginFormInner() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
   const [notice, setNotice] = useState<string | null>(null);
+  const rateCooldown = useCooldown();
+  const otpResendCooldown = useCooldown();
 
   const handlePasswordLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -35,8 +38,11 @@ function LoginFormInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          rateCooldown.start(parseRetryAfter(res, data));
+        }
         if (data.code === "EMAIL_NOT_VERIFIED") {
           setStep("otp");
           setNotice("Check your email for a 6-digit verification code.");
@@ -101,11 +107,15 @@ function LoginFormInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, purpose: "login" }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          otpResendCooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Could not send code.");
         return;
       }
+      otpResendCooldown.start(60);
       setStep("otp");
       setCode("");
       setNotice(data.devNotice || "We sent a 6-digit sign-in code to your email.");
@@ -126,8 +136,11 @@ function LoginFormInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, code }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          rateCooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Invalid code.");
         return;
       }
@@ -157,8 +170,11 @@ function LoginFormInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, challengeToken, code }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429) {
+          rateCooldown.start(parseRetryAfter(res, data));
+        }
         setError(data.error || "Invalid authenticator code.");
         return;
       }
@@ -211,10 +227,14 @@ function LoginFormInner() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || rateCooldown.coolingDown}
             className="mt-5 h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
           >
-            {loading ? "Verifying..." : "Verify & sign in"}
+            {rateCooldown.coolingDown
+              ? `Try again in ${rateCooldown.secondsLeft}s`
+              : loading
+              ? "Verifying..."
+              : "Verify & sign in"}
           </button>
 
           <button
@@ -267,10 +287,25 @@ function LoginFormInner() {
 
           <button
             type="submit"
-            disabled={loading || code.length !== 6}
+            disabled={loading || code.length !== 6 || rateCooldown.coolingDown}
             className="mt-5 h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
           >
-            {loading ? "Checking..." : "Verify & continue"}
+            {rateCooldown.coolingDown
+              ? `Try again in ${rateCooldown.secondsLeft}s`
+              : loading
+              ? "Checking..."
+              : "Verify & continue"}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSendOtpLogin}
+            disabled={loading || otpResendCooldown.coolingDown}
+            className="mt-3 w-full text-center text-[13px] text-signal hover:underline disabled:text-studio-muted disabled:no-underline cursor-pointer"
+          >
+            {otpResendCooldown.coolingDown
+              ? `Resend code in ${otpResendCooldown.secondsLeft}s`
+              : "Resend code"}
           </button>
 
           <button
@@ -357,10 +392,14 @@ function LoginFormInner() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || rateCooldown.coolingDown}
               className="h-11 w-full rounded-[10px] bg-studio-text text-[14px] font-medium text-studio-deep hover:bg-white disabled:opacity-50 cursor-pointer"
             >
-              {loading ? "Signing in..." : "Sign in"}
+              {rateCooldown.coolingDown
+                ? `Try again in ${rateCooldown.secondsLeft}s`
+                : loading
+                ? "Signing in..."
+                : "Sign in"}
             </button>
           </form>
 
@@ -377,10 +416,12 @@ function LoginFormInner() {
             <button
               type="button"
               onClick={handleSendOtpLogin}
-              disabled={loading}
-              className="glass-control h-10 rounded-[10px] text-[12.5px] font-medium text-studio-secondary hover:text-studio-text cursor-pointer"
+              disabled={loading || otpResendCooldown.coolingDown}
+              className="glass-control h-10 rounded-[10px] text-[12.5px] font-medium text-studio-secondary hover:text-studio-text disabled:opacity-50 cursor-pointer"
             >
-              Email me an OTP
+              {otpResendCooldown.coolingDown
+                ? `Wait ${otpResendCooldown.secondsLeft}s`
+                : "Email me an OTP"}
             </button>
           </div>
 
