@@ -419,10 +419,10 @@ function ParticipantVideoTile({
           />
           <div
             className={cn(
-              "relative rounded-full p-[3px] transition-shadow duration-300",
+              "relative inline-flex shrink-0 items-center justify-center rounded-full p-[3px] transition-shadow duration-300",
               isSpeaking
                 ? "shadow-[0_0_26px_rgba(45,212,191,0.4)]"
-                : "shadow-[0_8px_24px_-6px_rgba(0,0,0,0.5)]"
+                : "shadow-[0_8px_24px_-6px_rgba(0,0,0,0.22)]"
             )}
           >
             <UserAvatar
@@ -517,7 +517,11 @@ function ParticipantVideoTile({
           )}
           {connectionQuality !== undefined &&
             connectionQuality !== ConnectionQuality.Unknown && (
-              <SignalStrength quality={connectionQuality} size="sm" />
+              <SignalStrength
+                quality={connectionQuality}
+                size="sm"
+                tooltipPlacement="top"
+              />
             )}
         </div>
       </div>

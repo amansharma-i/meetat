@@ -22,6 +22,32 @@ export type ChangelogEntry = {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: "avatar-ring-centering-fix",
+    version: "v2.9.5",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Centered Participant Avatar Ring",
+    summary:
+      "Fixed the bottom crescent gap under participant avatars inside video tiles by centering the avatar cleanly inside its outer glow ring.",
+    highlights: [
+      "Added inline-flex items-center justify-center to the avatar ring wrapper",
+      "Softened the idle drop shadow so it looks balanced in both light and dark themes",
+    ],
+  },
+  {
+    id: "signal-tooltip-placement-fix",
+    version: "v2.9.4",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Unclipped Signal Tooltip in Participant Tiles",
+    summary:
+      "Opened the signal strength tooltip upward inside participant name capsules so it is no longer clipped by the bottom edge of the tile.",
+    highlights: [
+      "Added tooltipPlacement ('top' | 'bottom') to SignalStrength",
+      "Header meter continues opening downward; participant tile meter opens cleanly upward",
+    ],
+  },
+  {
     id: "speech-band-vad-noise-rejection",
     version: "v2.9.3",
     date: "2027-01-02",

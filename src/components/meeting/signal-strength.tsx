@@ -50,11 +50,13 @@ export function SignalStrength({
   quality = ConnectionQuality.Unknown,
   size = "md",
   showLabel = false,
+  tooltipPlacement = "bottom",
   className,
 }: {
   quality?: ConnectionQuality;
   size?: "sm" | "md";
   showLabel?: boolean;
+  tooltipPlacement?: "top" | "bottom";
   className?: string;
 }) {
   const meta = QUALITY_META[quality] ?? QUALITY_META[ConnectionQuality.Unknown];
@@ -98,7 +100,12 @@ export function SignalStrength({
 
       <span
         role="tooltip"
-        className="pointer-events-none absolute top-[calc(100%+8px)] left-1/2 z-50 hidden -translate-x-1/2 -translate-y-1 scale-95 whitespace-nowrap rounded-[8px] glass-panel-strong px-2.5 py-1 font-mono text-[11px] text-studio-text opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_0_0_1px_rgba(255,255,255,0.12)] transition-all duration-150 ease-out group-hover/sig:translate-y-0 group-hover/sig:scale-100 group-hover/sig:opacity-100 sm:inline-flex sm:items-center sm:gap-1.5"
+        className={cn(
+          "pointer-events-none absolute left-1/2 z-50 hidden -translate-x-1/2 scale-95 whitespace-nowrap rounded-[8px] glass-panel-strong px-2.5 py-1 font-mono text-[11px] text-studio-text opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_0_0_1px_rgba(255,255,255,0.12)] transition-all duration-150 ease-out group-hover/sig:translate-y-0 group-hover/sig:scale-100 group-hover/sig:opacity-100 sm:inline-flex sm:items-center sm:gap-1.5",
+          tooltipPlacement === "top"
+            ? "bottom-[calc(100%+8px)] translate-y-1"
+            : "top-[calc(100%+8px)] -translate-y-1"
+        )}
       >
         <span className="text-studio-muted">Signal:</span>
         <span className={meta.textClass}>{meta.label}</span>
