@@ -2318,65 +2318,108 @@ function ActiveMeetingRoom({
       const stream = new MediaStream([localMicTrack]);
       source = ctx.createMediaStreamSource(stream);
       analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.15;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.25;
       source.connect(analyser);
 
-      const samples = new Uint8Array(analyser.fftSize);
-      let noiseFloor = 0.008;
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      const binHz = ctx.sampleRate / analyser.fftSize;
+      // Isolate human speech band (300 Hz - 3400 Hz) and low rumble band (< 200 Hz).
+      const rumbleEnd = Math.max(1, Math.floor(200 / binHz));
+      const speechStart = Math.max(rumbleEnd + 1, Math.floor(300 / binHz));
+      const speechEnd = Math.min(
+        freqData.length - 1,
+        Math.ceil(3400 / binHz)
+      );
+
+      let noiseFloor = 0.02;
       let lastVoiceAt = 0;
+      let attackHits = 0;
       let currentlySpeaking = false;
       let smoothLevel = 0;
       let lastReportedLevel = 0;
       localAnalyserActiveRef.current = true;
 
-      // 25ms interval gives ~0-25ms attack and continues working in background tabs.
+      // 25ms interval gives snappy speech response while working in background tabs.
       timer = window.setInterval(() => {
         if (cancelled || !analyser) return;
         if (ctx && ctx.state === "suspended") {
           void ctx.resume().catch(() => {});
         }
-        analyser.getByteTimeDomainData(samples);
-        let sumSq = 0;
-        for (let i = 0; i < samples.length; i++) {
-          const v = (samples[i] - 128) / 128;
-          sumSq += v * v;
+        analyser.getByteFrequencyData(freqData);
+
+        let rumbleSum = 0;
+        let rumbleCount = 0;
+        for (let i = 1; i <= rumbleEnd && i < freqData.length; i++) {
+          rumbleSum += freqData[i];
+          rumbleCount++;
         }
-        const rms = Math.sqrt(sumSq / samples.length);
+        let speechSum = 0;
+        let speechPeak = 0;
+        let speechCount = 0;
+        for (let i = speechStart; i <= speechEnd; i++) {
+          const val = freqData[i];
+          speechSum += val;
+          if (val > speechPeak) speechPeak = val;
+          speechCount++;
+        }
+
+        const rumbleEnergy = rumbleCount > 0 ? rumbleSum / rumbleCount / 255 : 0;
+        const speechMean = speechCount > 0 ? speechSum / speechCount / 255 : 0;
+        const speechNorm = speechPeak / 255;
+        // Blend mean and peak in the speech band so clear voice stands out from flat hiss.
+        const speechEnergy = speechMean * 0.55 + speechNorm * 0.45;
+        // Reject wind/air/AC rumble dominated by sub-200 Hz energy.
+        const isAirRumble = rumbleEnergy > speechEnergy * 1.45 && speechMean < 0.22;
+
         const now = performance.now();
+        const openThreshold = Math.max(0.085, noiseFloor * 2.8);
+        const closeThreshold = Math.max(0.052, noiseFloor * 1.9);
 
-        // Adapt noise floor smoothly when quiet so fan/AC hum doesn't trigger false speech.
-        const threshold = Math.max(0.018, noiseFloor * 2.6);
-        if (rms < threshold) {
-          noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
+        // Adapt ambient noise floor slowly when not speaking so steady fans/air raise the floor.
+        if (!currentlySpeaking && speechEnergy < openThreshold) {
+          noiseFloor = Math.min(
+            0.16,
+            Math.max(0.014, noiseFloor * 0.96 + speechEnergy * 0.04)
+          );
         }
 
-        // Normalize amplitude so quiet speech gives a low wave and loud speech gives a high wave.
-        const rawLevel = Math.min(1, Math.max(0, (rms - noiseFloor) * 6.8));
+        const activeThreshold = currentlySpeaking ? closeThreshold : openThreshold;
+        const voiceFrame = !isAirRumble && speechEnergy >= activeThreshold;
+
+        // Normalize wave amplitude against the adaptive noise floor.
+        const rawLevel = voiceFrame
+          ? Math.min(1, Math.max(0.14, (speechEnergy - noiseFloor) * 2.9))
+          : 0;
         smoothLevel =
           rawLevel > smoothLevel
-            ? rawLevel * 0.72 + smoothLevel * 0.28 // fast attack
-            : rawLevel * 0.28 + smoothLevel * 0.72; // gentle decay
+            ? rawLevel * 0.68 + smoothLevel * 0.32 // fast attack
+            : rawLevel * 0.25 + smoothLevel * 0.75; // smooth decay
 
-        if (rms >= threshold) {
+        if (voiceFrame) {
+          attackHits = Math.min(10, attackHits + 1);
           lastVoiceAt = now;
-          if (!currentlySpeaking) {
+          // Require 2 consecutive voice frames (~50ms) to eliminate brief air puffs/clicks.
+          if (!currentlySpeaking && attackHits >= 2) {
             currentlySpeaking = true;
             setLocalSpeaking(true);
           }
-          if (Math.abs(smoothLevel - lastReportedLevel) >= 0.04) {
+          if (currentlySpeaking && Math.abs(smoothLevel - lastReportedLevel) >= 0.04) {
             lastReportedLevel = smoothLevel;
             setLocalAudioLevel(smoothLevel);
           }
-        } else if (currentlySpeaking && now - lastVoiceAt > 320) {
-          currentlySpeaking = false;
-          smoothLevel = 0;
-          lastReportedLevel = 0;
-          setLocalSpeaking(false);
-          setLocalAudioLevel(0);
-        } else if (currentlySpeaking && Math.abs(smoothLevel - lastReportedLevel) >= 0.04) {
-          lastReportedLevel = smoothLevel;
-          setLocalAudioLevel(smoothLevel);
+        } else {
+          attackHits = 0;
+          if (currentlySpeaking && now - lastVoiceAt > 380) {
+            currentlySpeaking = false;
+            smoothLevel = 0;
+            lastReportedLevel = 0;
+            setLocalSpeaking(false);
+            setLocalAudioLevel(0);
+          } else if (currentlySpeaking && Math.abs(smoothLevel - lastReportedLevel) >= 0.04) {
+            lastReportedLevel = smoothLevel;
+            setLocalAudioLevel(smoothLevel);
+          }
         }
       }, 25);
     } catch {

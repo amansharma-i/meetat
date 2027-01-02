@@ -22,6 +22,21 @@ export type ChangelogEntry = {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: "speech-band-vad-noise-rejection",
+    version: "v2.9.3",
+    date: "2027-01-02",
+    category: "Improvement",
+    title: "Speech-Band Voice Detection with Wind & Air Rejection",
+    summary:
+      "Upgraded the local voice detector to isolate human speech frequencies and ignore fan, AC, wind, and brief air puffs that previously caused the speaking glow to blink.",
+    highlights: [
+      "512-point FFT frequency analysis targeting the 300 Hz – 3400 Hz human voice band",
+      "Rejects low-frequency air/wind/AC rumble dominated by sub-200 Hz energy",
+      "Two-stage hysteresis thresholds with 2-frame attack confirmation (~50ms) and 380ms hangover",
+      "Self-calibrating ambient noise floor adapts automatically to quiet or noisy rooms",
+    ],
+  },
+  {
     id: "full-height-dashboard-sidebar",
     version: "v2.9.2",
     date: "2027-01-02",
