@@ -2829,7 +2829,7 @@ function ActiveMeetingRoom({
   }, [publishDataPayload, callHostApi, localName, notify, onLeave]);
 
   return (
-    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-studio-deep text-studio-text">
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-studio-deep text-studio-text studio-dot-grid">
       {/* Top Studio Header */}
       <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-studio-bg/90 px-3 backdrop-blur-xl sm:px-5">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -3017,7 +3017,7 @@ function ActiveMeetingRoom({
 
       {/* Main Stage + Right Tools Drawer */}
       <div className="relative flex flex-1 overflow-hidden">
-        <main className="relative flex flex-1 flex-col overflow-hidden p-3 sm:p-4 studio-dot-grid">
+        <main className="relative flex flex-1 flex-col overflow-hidden p-3 sm:p-4">
 
           {unmutePromptFrom && (
             <div className="mb-3 mx-auto flex flex-wrap items-center gap-3 rounded-[12px] glass-panel-strong px-4 py-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">

@@ -22,6 +22,18 @@ export type ChangelogEntry = {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: "seamless-dock-dot-grid",
+    version: "v2.9.8",
+    date: "2027-01-02",
+    category: "UI/UX",
+    title: "Seamless Patterned Background Behind Control Dock",
+    summary:
+      "Extended the meeting room dot-grid background seamlessly behind the floating bottom control dock so there is no plain strip cutoff.",
+    highlights: [
+      "Moved studio-dot-grid from <main> to the outer full-height room container",
+    ],
+  },
+  {
     id: "shortcut-key-repeat-fix",
     version: "v2.9.7",
     date: "2027-01-02",
