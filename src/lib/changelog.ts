@@ -22,6 +22,34 @@ export type ChangelogEntry = {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: "full-height-dashboard-sidebar",
+    version: "v2.9.2",
+    date: "2027-01-02",
+    category: "UI/UX",
+    title: "Larger Full-Height Dashboard Sidebar",
+    summary:
+      "Expanded the dashboard sidebar to a sticky full-height layout with larger typography, icons, buttons, and generous spacing for easier scanning.",
+    highlights: [
+      "Widened desktop sidebar to 308px (324px on xl screens) and pinned it sticky at full viewport height (h-dvh)",
+      "Increased nav label text to 15px, icons to 18px, and primary Create/Join buttons to h-11",
+      "Enlarged brand header, count badges, and bottom profile footer",
+    ],
+  },
+  {
+    id: "responsive-tile-sizing",
+    version: "v2.9.1",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Viewport-Fit Widescreen Participant Containers",
+    summary:
+      "Resized participant tiles to 16:9 widescreen with dynamic viewport-height caps so the full card, rounded corners, glow, and name capsule fit cleanly on every screen without scrolling.",
+    highlights: [
+      "Switched tile aspect ratio from 4:3 to 16:9 widescreen",
+      "Added dynamic max-width formulas tied to viewport height for 1, 2, and 3–4 participant layouts",
+      "Added breathing room padding so the outer speaking glow is never clipped",
+    ],
+  },
+  {
     id: "whats-new-roadmap",
     version: "v2.9.0",
     date: "2027-01-02",

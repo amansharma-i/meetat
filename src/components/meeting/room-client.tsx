@@ -334,7 +334,7 @@ function ParticipantVideoTile({
   return (
     <div
       className={cn(
-        "group relative aspect-[4/3] w-full overflow-hidden rounded-[20px] bg-gradient-to-b from-studio-surface/95 via-studio-deep/92 to-studio-deep transition-all duration-300",
+        "group relative aspect-video w-full overflow-hidden rounded-[20px] bg-gradient-to-b from-studio-surface/95 via-studio-deep/92 to-studio-deep transition-all duration-300",
         "shadow-[0_14px_34px_-14px_rgba(0,0,0,0.62),inset_0_1px_0_rgba(255,255,255,0.09),inset_0_0_0_1px_rgba(255,255,255,0.05)]",
         isSpeaking &&
           "shadow-[0_0_0_1.5px_rgba(45,212,191,0.78),0_0_28px_-4px_rgba(45,212,191,0.34),0_16px_36px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.16)]",
@@ -2587,14 +2587,14 @@ function ActiveMeetingRoom({
 
   const gridCols =
     pagedParticipants.length <= 1
-      ? "grid-cols-1 max-w-[960px] mx-auto"
+      ? "grid-cols-1 max-w-[min(820px,calc((100dvh-13.5rem)*1.777))] mx-auto"
       : pagedParticipants.length <= 2
-      ? "grid-cols-1 md:grid-cols-2"
+      ? "grid-cols-1 md:grid-cols-2 max-w-[min(1260px,calc((100dvh-13.5rem)*3.5))] mx-auto"
       : pagedParticipants.length <= 4
-      ? "grid-cols-1 sm:grid-cols-2"
+      ? "grid-cols-1 sm:grid-cols-2 max-w-[min(1120px,calc((100dvh-14.5rem)*1.777))] mx-auto"
       : pagedParticipants.length <= 9
-      ? "grid-cols-2 lg:grid-cols-3"
-      : "grid-cols-2 md:grid-cols-3 xl:grid-cols-4";
+      ? "grid-cols-2 lg:grid-cols-3 max-w-[1320px] mx-auto"
+      : "grid-cols-2 md:grid-cols-3 xl:grid-cols-4 max-w-[1440px] mx-auto";
 
   const pinnedParticipant = pinnedId
     ? participants.find((p) => p.identity === pinnedId) ?? null
@@ -3183,7 +3183,7 @@ function ActiveMeetingRoom({
                   exit={{ opacity: 0, x: slideDir * -28 }}
                   transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                   className={cn(
-                    "grid w-full gap-3.5",
+                    "grid w-full gap-3.5 p-2",
                     totalPages > 1 && "px-10 sm:px-14",
                     gridCols
                   )}

@@ -754,32 +754,32 @@ export function DashboardClient({
   return (
     <div className="min-h-dvh flex flex-col lg:flex-row text-studio-text">
       {/* Patternic Left Sidebar */}
-      <aside className="relative z-20 flex shrink-0 flex-col border-b border-hairline bg-studio-deep/85 backdrop-blur-xl lg:w-[272px] lg:border-b-0 lg:border-r lg:min-h-dvh">
-        <div className="flex h-[68px] items-center justify-between px-5 border-b border-hairline">
+      <aside className="relative z-20 flex shrink-0 flex-col border-b border-hairline bg-studio-deep/85 backdrop-blur-xl lg:sticky lg:top-0 lg:h-dvh lg:w-[308px] xl:w-[324px] lg:overflow-y-auto lg:border-b-0 lg:border-r studio-scroll">
+        <div className="flex h-[74px] shrink-0 items-center justify-between px-5 border-b border-hairline">
           <Link href="/">
-            <BrandMark />
+            <BrandMark size="lg" />
           </Link>
-          <span className="rounded-[6px] bg-signal-dim px-2 py-0.5 font-mono text-[10px] uppercase text-signal">
+          <span className="rounded-[7px] bg-signal-dim px-2.5 py-1 font-mono text-[11px] font-medium uppercase text-signal">
             {user.role === "admin" ? "Admin" : "Host"}
           </span>
         </div>
 
         {/* Primary CTA */}
-        <div className="p-4 hidden lg:flex flex-col gap-2">
+        <div className="p-5 hidden lg:flex flex-col gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => openCreateModal("meeting")}
-            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-studio-text text-[13.5px] font-medium text-studio-deep hover:opacity-90 cursor-pointer"
+            className="inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-[11px] bg-studio-text text-[14.5px] font-medium text-studio-deep hover:opacity-90 cursor-pointer"
           >
-            <Plus className="h-4 w-4" strokeWidth={2.2} />
+            <Plus className="h-[18px] w-[18px]" strokeWidth={2.2} />
             Create room
           </button>
           <button
             type="button"
             onClick={openJoinModal}
-            className="glass-control inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-medium text-studio-text cursor-pointer"
+            className="glass-control inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-[11px] text-[14.5px] font-medium text-studio-text cursor-pointer"
           >
-            <Users className="h-4 w-4 text-signal" strokeWidth={1.7} />
+            <Users className="h-[18px] w-[18px] text-signal" strokeWidth={1.7} />
             Join room
           </button>
         </div>
@@ -787,7 +787,7 @@ export function DashboardClient({
         {/* Nav items */}
         <nav
           aria-label="Dashboard navigation"
-          className="flex gap-1 overflow-x-auto px-3 py-2 lg:flex-col lg:overflow-visible lg:py-1"
+          className="flex gap-1.5 overflow-x-auto px-3 py-2.5 lg:flex-1 lg:flex-col lg:gap-1 lg:overflow-visible lg:px-4 lg:py-2"
         >
           {navItems.map(({ id, label, icon: Icon, badge }) => {
             const active = tab === id;
@@ -800,23 +800,23 @@ export function DashboardClient({
                   setTab(id);
                 }}
                 className={cn(
-                  "flex shrink-0 items-center justify-between gap-2.5 rounded-[10px] px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer",
+                  "flex shrink-0 items-center justify-between gap-3 rounded-[11px] px-3.5 py-2.5 text-[14px] font-medium transition-colors cursor-pointer lg:px-4 lg:py-3 lg:text-[15px]",
                   active
                     ? "bg-studio-raised text-studio-text shadow-[inset_0_1px_0_rgba(255,255,255,0.08),inset_0_0_0_1px_var(--line-strong)]"
                     : "text-studio-secondary hover:bg-studio-surface hover:text-studio-text"
                 )}
               >
-                <span className="inline-flex items-center gap-2.5">
+                <span className="inline-flex items-center gap-3">
                   <Icon
-                    className={cn("h-4 w-4", active && "text-signal")}
-                    strokeWidth={1.65}
+                    className={cn("h-4 w-4 lg:h-[18px] lg:w-[18px]", active && "text-signal")}
+                    strokeWidth={1.7}
                   />
                   <span>{label}</span>
                 </span>
                 {badge !== undefined && badge > 0 && (
                   <span
                     className={cn(
-                      "rounded-[6px] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums",
+                      "rounded-[6px] px-2 py-0.5 font-mono text-[11px] tabular-nums lg:text-[11.5px]",
                       id === "notifications"
                         ? "bg-signal text-studio-deep font-semibold"
                         : "bg-studio-deep/75 text-studio-muted"
@@ -830,33 +830,33 @@ export function DashboardClient({
           })}
           <Link
             href="/whats-new"
-            className="flex shrink-0 items-center gap-2.5 rounded-[10px] px-3 py-2.5 text-[13.5px] font-medium text-studio-secondary hover:bg-studio-surface hover:text-studio-text transition-colors"
+            className="flex shrink-0 items-center gap-3 rounded-[11px] px-3.5 py-2.5 text-[14px] font-medium text-studio-secondary hover:bg-studio-surface hover:text-studio-text transition-colors lg:px-4 lg:py-3 lg:text-[15px]"
           >
-            <Megaphone className="h-4 w-4 text-signal" strokeWidth={1.65} />
+            <Megaphone className="h-4 w-4 text-signal lg:h-[18px] lg:w-[18px]" strokeWidth={1.7} />
             <span>What&apos;s New</span>
           </Link>
         </nav>
 
-        <div className="mt-auto hidden lg:block border-t border-hairline p-4 space-y-2">
+        <div className="mt-auto hidden shrink-0 lg:block border-t border-hairline p-5 space-y-2.5">
           <Link
             href="/"
-            className="flex items-center gap-2.5 rounded-[9px] px-3 py-2 text-[13px] text-studio-secondary hover:bg-studio-surface hover:text-studio-text"
+            className="flex items-center gap-3 rounded-[10px] px-3.5 py-2.5 text-[14px] font-medium text-studio-secondary hover:bg-studio-surface hover:text-studio-text"
           >
-            <Home className="h-4 w-4" strokeWidth={1.6} />
+            <Home className="h-[18px] w-[18px]" strokeWidth={1.65} />
             <span>Back to website</span>
           </Link>
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-[10px] glass-tile p-3">
+          <div className="mt-2 flex items-center justify-between gap-2.5 rounded-[12px] glass-tile p-3.5">
             <button
               type="button"
               onClick={() => setTab("profile")}
-              className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+              className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
             >
               <UserAvatar name={profile.name} src={profile.avatarUrl} size="sm" />
               <div className="min-w-0">
-                <p className="truncate text-[13px] font-medium text-studio-text">
+                <p className="truncate text-[14px] font-medium text-studio-text">
                   {profile.name}
                 </p>
-                <p className="truncate text-[11px] text-studio-muted">{profile.email}</p>
+                <p className="truncate text-[12px] text-studio-muted">{profile.email}</p>
               </div>
             </button>
             <button
