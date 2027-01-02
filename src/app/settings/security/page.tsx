@@ -10,7 +10,7 @@ export const metadata = {
 export default async function SecurityPage() {
   const user = await getCurrentUser();
   if (!user) {
-    redirect("/login");
+    redirect("/login?next=/settings/security");
   }
   return <SecurityClient initialUser={user} />;
 }

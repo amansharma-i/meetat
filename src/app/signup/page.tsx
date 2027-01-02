@@ -1,15 +1,18 @@
 "use client";
 
-import { useState, FormEvent } from "react";
+import { Suspense, useState, FormEvent } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle } from "lucide-react";
 import { AuthShell, OAuthButtons } from "@/components/auth/auth-card";
 import { studioSound } from "@/lib/sounds";
 import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
+import { buildAuthHref, sanitizeNextPath } from "@/lib/auth/redirect";
 
-export default function SignupPage() {
+function SignupFormInner() {
   const router = useRouter();
+  const params = useSearchParams();
+  const nextPath = sanitizeNextPath(params.get("next"));
   const [step, setStep] = useState<"register" | "otp">("register");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -70,7 +73,7 @@ export default function SignupPage() {
         return;
       }
       studioSound.play("join");
-      router.push("/dashboard");
+      router.push(nextPath);
       router.refresh();
     } catch {
       setError("Network error while verifying email.");
@@ -180,7 +183,7 @@ export default function SignupPage() {
           </p>
 
           <div className="mt-6">
-            <OAuthButtons />
+            <OAuthButtons nextPath={nextPath} />
           </div>
 
           <div className="my-5 flex items-center gap-3 text-[12px] text-studio-muted">
@@ -273,12 +276,23 @@ export default function SignupPage() {
 
           <p className="mt-6 text-center text-[13px] text-studio-muted">
             Already have an account?{" "}
-            <Link href="/login" className="text-studio-text hover:text-signal">
+            <Link
+              href={buildAuthHref("/login", nextPath)}
+              className="text-studio-text hover:text-signal"
+            >
               Sign in
             </Link>
           </p>
         </>
       )}
     </AuthShell>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense>
+      <SignupFormInner />
+    </Suspense>
   );
 }

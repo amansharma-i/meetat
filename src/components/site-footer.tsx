@@ -71,6 +71,11 @@ export function SiteFooter() {
                 </Link>
               </li>
               <li>
+                <Link href="/whats-new" className="hover:text-studio-text">
+                  What&apos;s New
+                </Link>
+              </li>
+              <li>
                 <Link href="/api" className="hover:text-studio-text">
                   API reference
                 </Link>

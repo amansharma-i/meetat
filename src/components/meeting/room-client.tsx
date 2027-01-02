@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
+  ConnectionQuality,
   LocalParticipant,
   Participant,
   ParticipantEvent,
@@ -22,6 +23,8 @@ import {
   Circle,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Hand,
   Lock,
   MessageSquare,
@@ -49,6 +52,7 @@ import { SoundToggle } from "@/components/sound-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserAvatar } from "@/components/user-avatar";
 import { VoiceWave } from "@/components/meeting/voice-wave";
+import { SignalStrength } from "@/components/meeting/signal-strength";
 import { PreJoinLobby, type PreJoinPayload } from "@/components/meeting/prejoin-lobby";
 import {
   WhiteboardOverlay,
@@ -216,6 +220,7 @@ function ParticipantVideoTile({
   isLocal,
   isSpeaking,
   audioLevel = 0,
+  connectionQuality,
   handRaised,
   displayNameOverride,
   avatarColor,
@@ -226,12 +231,15 @@ function ParticipantVideoTile({
   virtualBg,
   overlay = "none",
   pinned,
+  cameraHidden = false,
   onTogglePin,
+  onToggleHideCamera,
 }: {
   participant: Participant;
   isLocal: boolean;
   isSpeaking: boolean;
   audioLevel?: number;
+  connectionQuality?: ConnectionQuality;
   handRaised: boolean;
   displayNameOverride?: string;
   avatarColor?: string;
@@ -242,7 +250,9 @@ function ParticipantVideoTile({
   virtualBg?: VirtualBackgroundId;
   overlay?: VideoOverlayId;
   pinned?: boolean;
+  cameraHidden?: boolean;
   onTogglePin?: () => void;
+  onToggleHideCamera?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -253,7 +263,7 @@ function ParticipantVideoTile({
   const syncTracks = useCallback(() => {
     const camPub = participant.getTrackPublication(Track.Source.Camera);
     const camTrack = camPub?.track;
-    const isCamActive = Boolean(camTrack && !camPub?.isMuted);
+    const isCamActive = Boolean(camTrack && !camPub?.isMuted && !cameraHidden);
     setHasVideo(isCamActive);
 
     if (videoRef.current) {
@@ -287,7 +297,7 @@ function ParticipantVideoTile({
         audioRef.current.srcObject = null;
       }
     }
-  }, [participant, isLocal]);
+  }, [participant, isLocal, cameraHidden]);
 
   useEffect(() => {
     syncTracks();
@@ -319,15 +329,17 @@ function ParticipantVideoTile({
     displayNameOverride || participant.name || participant.identity || "Participant";
   const bgCss = virtualBg ? getBackgroundCss(virtualBg) : undefined;
   const isBlurBg = virtualBg === "blur-light" || virtualBg === "blur-strong";
+  const accentGlow = avatarColor || "#2dd4bf";
 
   return (
     <div
       className={cn(
-        "group relative aspect-[4/3] w-full overflow-hidden rounded-[14px] glass-tile transition-shadow duration-200",
+        "group relative aspect-[4/3] w-full overflow-hidden rounded-[20px] bg-gradient-to-b from-studio-surface/95 via-studio-deep/92 to-studio-deep transition-all duration-300",
+        "shadow-[0_14px_34px_-14px_rgba(0,0,0,0.62),inset_0_1px_0_rgba(255,255,255,0.09),inset_0_0_0_1px_rgba(255,255,255,0.05)]",
         isSpeaking &&
-          "shadow-[0_0_0_2px_rgba(45,212,191,0.85),inset_0_1px_0_rgba(255,255,255,0.14)]",
+          "shadow-[0_0_0_1.5px_rgba(45,212,191,0.78),0_0_28px_-4px_rgba(45,212,191,0.34),0_16px_36px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.16)]",
         pinned &&
-          "shadow-[0_0_0_2px_rgba(245,185,66,0.8),inset_0_1px_0_rgba(255,255,255,0.14)]"
+          "shadow-[0_0_0_1.5px_rgba(245,185,66,0.82),0_0_26px_-6px_rgba(245,185,66,0.3),0_16px_36px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.16)]"
       )}
       style={bgCss ? { background: bgCss } : undefined}
     >
@@ -387,31 +399,92 @@ function ParticipantVideoTile({
       {!isLocal && <audio ref={audioRef} autoPlay />}
 
       {!hasVideo && (
-        <div className="flex h-full w-full items-center justify-center studio-mesh-lines bg-studio-deep/50">
-          <UserAvatar
-            name={label}
-            src={avatarUrl}
-            color={avatarColor || "#171d29"}
-            size="lg"
-            speaking={isSpeaking}
+        <div className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden">
+          {/* Soft unique ambient glow behind avatar (no grid lines) */}
+          <div
+            aria-hidden="true"
+            className={cn(
+              "pointer-events-none absolute left-1/2 top-1/2 h-[68%] w-[68%] -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl transition-opacity duration-300",
+              isSpeaking ? "opacity-55" : "opacity-28"
+            )}
+            style={{
+              background: isSpeaking
+                ? `radial-gradient(circle, rgba(45,212,191,0.58) 0%, ${accentGlow}40 48%, transparent 76%)`
+                : `radial-gradient(circle, ${accentGlow}66 0%, transparent 72%)`,
+            }}
           />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-white/[0.045] to-transparent"
+          />
+          <div
+            className={cn(
+              "relative rounded-full p-[3px] transition-shadow duration-300",
+              isSpeaking
+                ? "shadow-[0_0_26px_rgba(45,212,191,0.4)]"
+                : "shadow-[0_8px_24px_-6px_rgba(0,0,0,0.5)]"
+            )}
+          >
+            <UserAvatar
+              name={label}
+              src={avatarUrl}
+              color={avatarColor || "#171d29"}
+              size="lg"
+              speaking={isSpeaking}
+            />
+          </div>
+          {cameraHidden && !isLocal && onToggleHideCamera && (
+            <button
+              type="button"
+              onClick={onToggleHideCamera}
+              className="relative glass-control inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-studio-secondary hover:text-studio-text cursor-pointer"
+            >
+              <Eye className="h-3 w-3" strokeWidth={1.7} />
+              <span>Show camera</span>
+            </button>
+          )}
         </div>
       )}
 
-      {onTogglePin && (
-        <button
-          type="button"
-          onClick={onTogglePin}
-          aria-label={pinned ? "Unpin participant" : "Pin participant"}
-          className={cn(
-            "absolute left-2.5 top-2.5 inline-flex h-8 w-8 items-center justify-center rounded-[8px] bg-studio-deep/75 backdrop-blur-md transition-opacity cursor-pointer sm:h-7 sm:w-7",
-            pinned
-              ? "opacity-100 text-amber"
-              : "opacity-100 text-studio-secondary hover:text-studio-text sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+      {(onTogglePin || (!isLocal && onToggleHideCamera)) && (
+        <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
+          {onTogglePin && (
+            <button
+              type="button"
+              onClick={onTogglePin}
+              aria-label={pinned ? "Unpin participant" : "Pin participant"}
+              title={pinned ? "Unpin" : "Pin"}
+              className={cn(
+                "inline-flex h-8 w-8 items-center justify-center rounded-[8px] bg-studio-deep/75 backdrop-blur-md transition-opacity cursor-pointer sm:h-7 sm:w-7",
+                pinned
+                  ? "opacity-100 text-amber"
+                  : "opacity-100 text-studio-secondary hover:text-studio-text sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+              )}
+            >
+              <Pin className="h-3.5 w-3.5" strokeWidth={1.7} />
+            </button>
           )}
-        >
-          <Pin className="h-3.5 w-3.5" strokeWidth={1.7} />
-        </button>
+          {!isLocal && onToggleHideCamera && (
+            <button
+              type="button"
+              onClick={onToggleHideCamera}
+              aria-label={cameraHidden ? "Show camera" : "Hide camera"}
+              title={cameraHidden ? "Show camera" : "Hide camera"}
+              className={cn(
+                "inline-flex h-8 w-8 items-center justify-center rounded-[8px] bg-studio-deep/75 backdrop-blur-md transition-opacity cursor-pointer sm:h-7 sm:w-7",
+                cameraHidden
+                  ? "opacity-100 text-signal"
+                  : "opacity-100 text-studio-secondary hover:text-studio-text sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+              )}
+            >
+              {cameraHidden ? (
+                <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5" strokeWidth={1.7} />
+              )}
+            </button>
+          )}
+        </div>
       )}
 
       {handRaised && (
@@ -421,10 +494,11 @@ function ParticipantVideoTile({
         </div>
       )}
 
-      <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2">
-        <div className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] bg-studio-deep/75 px-2.5 py-1 backdrop-blur-md shadow-[inset_0_0_0_1px_rgba(237,241,247,0.08)]">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/50 via-black/15 to-transparent" />
+      <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2">
+        <div className="inline-flex max-w-full items-center gap-2 rounded-full bg-studio-deep/75 px-3 py-1.5 backdrop-blur-xl shadow-[0_6px_18px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.06)]">
           {micMuted ? (
-            <MicOff className="h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={1.7} />
+            <MicOff className="h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={1.8} />
           ) : isSpeaking ? (
             <VoiceWave active level={audioLevel} size="sm" />
           ) : (
@@ -433,32 +507,88 @@ function ParticipantVideoTile({
               strokeWidth={1.7}
             />
           )}
-          <span className="truncate text-[12px] font-medium text-studio-text">
+          <span className="truncate text-[12px] font-medium tracking-[-0.01em] text-studio-text">
             {label} {isLocal ? "(You)" : ""}
           </span>
           {isCoHost && (
-            <span className="rounded bg-signal-dim px-1 py-0.5 font-mono text-[9px] text-signal">
+            <span className="rounded-full bg-signal-dim px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-signal">
               CO-HOST
             </span>
           )}
+          {connectionQuality !== undefined &&
+            connectionQuality !== ConnectionQuality.Unknown && (
+              <SignalStrength quality={connectionQuality} size="sm" />
+            )}
         </div>
       </div>
     </div>
   );
 }
 
-function ScreenShareStage({ publication }: { publication: TrackPublication }) {
+function ScreenShareStage({
+  publication,
+  isLocal,
+  presenterName,
+  onStopSharing,
+  onHide,
+}: {
+  publication: TrackPublication;
+  isLocal: boolean;
+  presenterName: string;
+  onStopSharing?: () => void;
+  onHide?: () => void;
+}) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [previewLocal, setPreviewLocal] = useState(false);
+
+  const shouldRenderVideo = !isLocal || previewLocal;
 
   useEffect(() => {
     const track = publication.track;
     const el = videoRef.current;
-    if (!track || !el) return;
+    if (!track || !el || !shouldRenderVideo) return;
     track.attach(el);
     return () => {
       track.detach(el);
     };
-  }, [publication]);
+  }, [publication, shouldRenderVideo]);
+
+  if (isLocal && !previewLocal) {
+    return (
+      <div className="relative flex h-full min-h-[260px] w-full flex-col items-center justify-center gap-4 overflow-hidden rounded-[14px] studio-mesh-lines bg-studio-deep/85 p-6 text-center shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">
+        <div className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-signal-dim text-signal shadow-[0_0_40px_rgba(45,212,191,0.2)]">
+          <MonitorUp className="h-8 w-8" strokeWidth={1.6} />
+        </div>
+        <div className="max-w-[380px] space-y-1.5">
+          <p className="text-[17px] font-medium text-studio-text">
+            You are sharing your screen
+          </p>
+          <p className="text-[13px] leading-[1.55] text-studio-secondary">
+            Preview is paused while viewing this tab to prevent an infinite mirror effect. Everyone else sees your shared screen clearly.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPreviewLocal(true)}
+            className="glass-control inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3.5 text-[12.5px] font-medium text-studio-text cursor-pointer"
+          >
+            <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
+            Preview anyway
+          </button>
+          {onStopSharing && (
+            <button
+              type="button"
+              onClick={onStopSharing}
+              className="inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-danger px-3.5 text-[12.5px] font-medium text-white hover:bg-[#d53c41] cursor-pointer"
+            >
+              Stop sharing
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="relative h-full min-h-[260px] w-full overflow-hidden rounded-[14px] bg-studio-deep shadow-[inset_0_0_0_1px_rgba(237,241,247,0.1)]">
@@ -471,7 +601,30 @@ function ScreenShareStage({ publication }: { publication: TrackPublication }) {
       />
       <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-[7px] bg-studio-deep/80 px-2.5 py-1 text-[12px] font-medium text-studio-text backdrop-blur-md">
         <MonitorUp className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
-        <span>Shared screen</span>
+        <span>{isLocal ? "Your shared screen" : `${presenterName} is sharing`}</span>
+      </div>
+      <div className="absolute right-3 top-3 flex items-center gap-1.5">
+        {isLocal ? (
+          <button
+            type="button"
+            onClick={() => setPreviewLocal(false)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-studio-deep/80 px-2.5 text-[12px] font-medium text-studio-secondary backdrop-blur-md hover:text-studio-text cursor-pointer"
+          >
+            <EyeOff className="h-3.5 w-3.5" strokeWidth={1.7} />
+            Hide preview
+          </button>
+        ) : (
+          onHide && (
+            <button
+              type="button"
+              onClick={onHide}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-studio-deep/80 px-2.5 text-[12px] font-medium text-studio-secondary backdrop-blur-md hover:text-studio-text cursor-pointer"
+            >
+              <EyeOff className="h-3.5 w-3.5" strokeWidth={1.7} />
+              Hide screen
+            </button>
+          )
+        )}
       </div>
     </div>
   );
@@ -795,6 +948,12 @@ function ActiveMeetingRoom({
   const [connected, setConnected] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState("Connecting...");
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [connectionQuality, setConnectionQuality] = useState<ConnectionQuality>(
+    ConnectionQuality.Unknown
+  );
+  const [peerQualities, setPeerQualities] = useState<
+    Record<string, ConnectionQuality>
+  >({});
   const [participantsVersion, setParticipantsVersion] = useState(0);
   const [remoteActiveSpeakers, setRemoteActiveSpeakers] = useState<Set<string>>(
     new Set()
@@ -803,6 +962,24 @@ function ActiveMeetingRoom({
   const [localAudioLevel, setLocalAudioLevel] = useState(0);
   const [remoteAudioLevels, setRemoteAudioLevels] = useState<Record<string, number>>({});
   const localAnalyserActiveRef = useRef(false);
+  const nameOverridesRef = useRef<Record<string, string>>({});
+  const filmstripRef = useRef<HTMLDivElement | null>(null);
+  const [slideDir, setSlideDir] = useState<1 | -1>(1);
+  const [hiddenCamIds, setHiddenCamIds] = useState<Set<string>>(new Set());
+  const [screenShareHidden, setScreenShareHidden] = useState(false);
+  const speakerAttributionRef = useRef<{
+    localAt: number;
+    localLevel: number;
+    localName: string;
+    micOn: boolean;
+    remote: Map<string, { name: string; at: number; level: number }>;
+  }>({
+    localAt: 0,
+    localLevel: 0,
+    localName: session.name,
+    micOn: session.audioEnabled,
+    remote: new Map(),
+  });
 
   const [micOn, setMicOn] = useState(session.audioEnabled);
   const [camOn, setCamOn] = useState(session.videoEnabled);
@@ -1033,10 +1210,21 @@ function ActiveMeetingRoom({
           notify("Reconnected to meeting.");
         }
       })
+      .on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, p: Participant) => {
+        if (cancelled) return;
+        if (p instanceof LocalParticipant) {
+          setConnectionQuality(quality);
+        } else {
+          setPeerQualities((prev) =>
+            prev[p.identity] === quality ? prev : { ...prev, [p.identity]: quality }
+          );
+        }
+      })
       .on(RoomEvent.Disconnected, () => {
         if (cancelled) return;
         setConnected(false);
         setConnectionStatus("Disconnected");
+        setConnectionQuality(ConnectionQuality.Lost);
         setConnectionError(
           "Disconnected from the meeting. Check your connection and try again."
         );
@@ -1220,11 +1408,15 @@ function ActiveMeetingRoom({
             case "caption": {
               const timestamp =
                 typeof decoded.timestamp === "number" ? decoded.timestamp : Date.now();
+              const captionSpeaker =
+                senderId && nameOverridesRef.current[senderId]
+                  ? nameOverridesRef.current[senderId]
+                  : senderName;
               setTranscript((prev) => [
                 ...prev.slice(-400),
-                { speaker: senderName, text: decoded.text, timestamp },
+                { speaker: captionSpeaker, text: decoded.text, timestamp },
               ]);
-              setActiveCaption({ speaker: senderName, text: decoded.text });
+              setActiveCaption({ speaker: captionSpeaker, text: decoded.text });
               if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
               captionTimerRef.current = window.setTimeout(() => {
                 setActiveCaption(null);
@@ -1575,36 +1767,75 @@ function ActiveMeetingRoom({
 
     rec.onresult = (ev) => {
       if (stopped) return;
+      const resolveSpeaker = (): { speaker: string; isLocalSpeaker: boolean } => {
+        const attr = speakerAttributionRef.current;
+        const now = Date.now();
+        const LOOKBACK_MS = 2200;
+        const localRecent = attr.micOn && now - attr.localAt <= LOOKBACK_MS;
+
+        let bestRemote: { name: string; at: number; level: number } | null = null;
+        for (const [id, entry] of attr.remote.entries()) {
+          if (now - entry.at > LOOKBACK_MS) {
+            attr.remote.delete(id);
+            continue;
+          }
+          if (
+            !bestRemote ||
+            entry.at > bestRemote.at + 250 ||
+            (Math.abs(entry.at - bestRemote.at) <= 250 && entry.level > bestRemote.level)
+          ) {
+            bestRemote = entry;
+          }
+        }
+
+        if (bestRemote && !localRecent) {
+          return { speaker: bestRemote.name, isLocalSpeaker: false };
+        }
+        if (bestRemote && localRecent) {
+          // If a remote participant is noticeably louder or spoke more recently, credit them.
+          if (bestRemote.level > attr.localLevel * 1.15 && bestRemote.at >= attr.localAt - 400) {
+            return { speaker: bestRemote.name, isLocalSpeaker: false };
+          }
+        }
+        return { speaker: attr.localName || localName, isLocalSpeaker: true };
+      };
+
       let interimText = "";
+      let lastResolved = { speaker: localName, isLocalSpeaker: true };
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const res = ev.results[i];
         const phrase = res?.[0]?.transcript?.trim();
         if (!phrase) continue;
+        lastResolved = resolveSpeaker();
         if (res.isFinal) {
           const timestamp = Date.now();
           setTranscript((prev) => [
             ...prev.slice(-400),
-            { speaker: localName, text: phrase, timestamp },
+            { speaker: lastResolved.speaker, text: phrase, timestamp },
           ]);
           setInterimCaption(null);
-          setActiveCaption({ speaker: localName, text: phrase });
+          setActiveCaption({ speaker: lastResolved.speaker, text: phrase });
           if (captionTimerRef.current) window.clearTimeout(captionTimerRef.current);
           captionTimerRef.current = window.setTimeout(() => {
             setActiveCaption(null);
             captionTimerRef.current = null;
           }, 6000);
-          void publishDataPayload({
-            type: "caption",
-            sender: localName,
-            text: phrase,
-            timestamp,
-          });
+          // Only broadcast as our own caption when we are the speaker so remote
+          // peers don't receive misattributed echo lines.
+          if (lastResolved.isLocalSpeaker) {
+            void publishDataPayload({
+              type: "caption",
+              sender: localName,
+              text: phrase,
+              timestamp,
+            });
+          }
         } else {
           interimText += (interimText ? " " : "") + phrase;
         }
       }
       if (interimText) {
-        setInterimCaption({ speaker: localName, text: interimText });
+        setInterimCaption({ speaker: lastResolved.speaker, text: interimText });
       }
     };
 
@@ -2214,14 +2445,72 @@ function ActiveMeetingRoom({
     return merged;
   }, [remoteAudioLevels, localSpeakerId, micOn, localSpeaking, localAudioLevel]);
 
-  const screenSharePub = useMemo(() => {
+  const screenShareInfo = useMemo(() => {
     void participantsVersion;
     for (const p of participants) {
       const pub = p.getTrackPublication(Track.Source.ScreenShare);
-      if (pub?.track && !pub.isMuted) return pub;
+      if (pub?.track && !pub.isMuted) {
+        const isLocalPresenter = p instanceof LocalParticipant;
+        const presenterName = isLocalPresenter
+          ? localName
+          : nameOverrides[p.identity] || p.name || p.identity;
+        return {
+          publication: pub,
+          presenterId: p.identity,
+          presenterName,
+          isLocal: isLocalPresenter,
+        };
+      }
     }
     return null;
-  }, [participants, participantsVersion]);
+  }, [participants, participantsVersion, localName, nameOverrides]);
+
+  const screenPresenterId = screenShareInfo?.presenterId ?? null;
+
+  useEffect(() => {
+    nameOverridesRef.current = nameOverrides;
+  }, [nameOverrides]);
+
+  // Reset hidden flag automatically whenever a new presenter starts sharing.
+  useEffect(() => {
+    setScreenShareHidden(false);
+  }, [screenPresenterId]);
+
+  // Keep speaker attribution ref fresh for accurate multilingual transcript labels.
+  useEffect(() => {
+    const attr = speakerAttributionRef.current;
+    attr.localName = localName;
+    attr.micOn = micOn;
+    const now = Date.now();
+    if (micOn && localSpeaking) {
+      attr.localAt = now;
+      attr.localLevel = Math.max(attr.localLevel * 0.5, localAudioLevel, 0.1);
+    }
+    const lkRoom = roomRef.current;
+    if (lkRoom) {
+      for (const id of remoteActiveSpeakers) {
+        const remoteParticipant = lkRoom.remoteParticipants.get(id);
+        if (!remoteParticipant) continue;
+        const rName =
+          nameOverrides[id] || remoteParticipant.name || remoteParticipant.identity;
+        const rLevel = remoteAudioLevels[id] ?? Math.min(1, remoteParticipant.audioLevel * 2.2);
+        attr.remote.set(id, {
+          name: rName,
+          at: now,
+          level: Math.max(rLevel, 0.1),
+        });
+      }
+    }
+  }, [localName, micOn, localSpeaking, localAudioLevel, remoteActiveSpeakers, remoteAudioLevels, nameOverrides]);
+
+  const toggleHideCamera = useCallback((identity: string) => {
+    setHiddenCamIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(identity)) next.delete(identity);
+      else next.add(identity);
+      return next;
+    });
+  }, []);
 
   // Load banned list for host so they can review and unban right inside the room
   const refreshBannedEntries = useCallback(async () => {
@@ -2323,6 +2612,7 @@ function ActiveMeetingRoom({
         isLocal={isLocal}
         isSpeaking={activeSpeakers.has(p.identity)}
         audioLevel={audioLevels[p.identity] ?? 0}
+        connectionQuality={isLocal ? connectionQuality : peerQualities[p.identity]}
         handRaised={raisedHands.has(p.identity)}
         displayNameOverride={isLocal ? localName : nameOverrides[p.identity]}
         avatarColor={isLocal ? myAvatarColor : avatarColors[p.identity]}
@@ -2333,7 +2623,9 @@ function ActiveMeetingRoom({
         virtualBg={isLocal ? devPrefs.virtualBg : bgOverrides[p.identity] || "none"}
         overlay={isLocal ? videoOverlay : overlayOverrides[p.identity] || "none"}
         pinned={pinnedId === p.identity}
+        cameraHidden={!isLocal && hiddenCamIds.has(p.identity)}
         onTogglePin={() => togglePin(p.identity)}
+        onToggleHideCamera={!isLocal ? () => toggleHideCamera(p.identity) : undefined}
       />
     );
   };
@@ -2631,6 +2923,10 @@ function ActiveMeetingRoom({
 
           <SoundToggle compact className="h-8 w-8" />
 
+          <div className="inline-flex h-8 items-center rounded-[8px] bg-studio-deep/70 px-2.5 shadow-[inset_0_0_0_1px_var(--line-subtle)]">
+            <SignalStrength quality={connectionQuality} size="md" showLabel />
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -2760,11 +3056,17 @@ function ActiveMeetingRoom({
                 {pagedParticipants.slice(0, 4).map((p) => renderTile(p))}
               </div>
             </div>
-          ) : screenSharePub ? (
+          ) : screenShareInfo && (!screenShareHidden || screenShareInfo.isLocal) ? (
             <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row">
               <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto studio-scroll lg:flex-row lg:overflow-hidden">
                 <div className="h-[240px] shrink-0 sm:h-[320px] lg:h-auto lg:min-h-0 lg:flex-1">
-                  <ScreenShareStage publication={screenSharePub} />
+                  <ScreenShareStage
+                    publication={screenShareInfo.publication}
+                    isLocal={screenShareInfo.isLocal}
+                    presenterName={screenShareInfo.presenterName}
+                    onStopSharing={screenShareInfo.isLocal ? () => void toggleScreen() : undefined}
+                    onHide={!screenShareInfo.isLocal ? () => setScreenShareHidden(true) : undefined}
+                  />
                 </div>
                 {pinnedParticipant && (
                   <div className="mx-auto w-full max-w-[420px] shrink-0 lg:mx-0 lg:w-[240px] lg:max-w-none xl:w-[300px]">
@@ -2772,41 +3074,146 @@ function ActiveMeetingRoom({
                   </div>
                 )}
               </div>
-              <div className="flex shrink-0 gap-2.5 overflow-x-auto pb-1 studio-scroll lg:w-[220px] lg:flex-col lg:overflow-y-auto lg:pb-0">
-                {pagedParticipants.slice(0, 6).map((p) => (
-                  <div key={p.identity} className="w-[210px] shrink-0 lg:w-full">
-                    {renderTile(p)}
-                  </div>
-                ))}
+              <div className="relative flex shrink-0 lg:w-[228px]">
+                {participants.length > 3 && (
+                  <button
+                    type="button"
+                    aria-label="Scroll to previous participants"
+                    onClick={() => {
+                      const el = filmstripRef.current;
+                      if (!el) return;
+                      if (window.innerWidth >= 1024) {
+                        el.scrollBy({ top: -220, behavior: "smooth" });
+                      } else {
+                        el.scrollBy({ left: -240, behavior: "smooth" });
+                      }
+                    }}
+                    className="absolute left-1 top-1/2 z-10 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full glass-panel-strong text-studio-text shadow-[0_8px_22px_rgba(0,0,0,0.45)] hover:text-signal cursor-pointer lg:left-1/2 lg:top-1 lg:-translate-x-1/2 lg:translate-y-0"
+                  >
+                    <ChevronLeft className="h-4 w-4 lg:rotate-90" />
+                  </button>
+                )}
+                <div
+                  ref={filmstripRef}
+                  className="flex w-full gap-2.5 overflow-x-auto pb-1 studio-scroll lg:flex-col lg:overflow-y-auto lg:pb-0 lg:py-10"
+                >
+                  {participants.map((p) => (
+                    <div key={p.identity} className="w-[210px] shrink-0 lg:w-full">
+                      {renderTile(p)}
+                    </div>
+                  ))}
+                </div>
+                {participants.length > 3 && (
+                  <button
+                    type="button"
+                    aria-label="Scroll to next participants"
+                    onClick={() => {
+                      const el = filmstripRef.current;
+                      if (!el) return;
+                      if (window.innerWidth >= 1024) {
+                        el.scrollBy({ top: 220, behavior: "smooth" });
+                      } else {
+                        el.scrollBy({ left: 240, behavior: "smooth" });
+                      }
+                    }}
+                    className="absolute right-1 top-1/2 z-10 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full glass-panel-strong text-studio-text shadow-[0_8px_22px_rgba(0,0,0,0.45)] hover:text-signal cursor-pointer lg:bottom-1 lg:left-1/2 lg:right-auto lg:top-auto lg:-translate-x-1/2 lg:translate-y-0"
+                  >
+                    <ChevronRight className="h-4 w-4 lg:rotate-90" />
+                  </button>
+                )}
               </div>
             </div>
           ) : (
-            <div className="flex h-full flex-col justify-center gap-3 overflow-y-auto studio-scroll">
-              <div className={cn("grid w-full gap-3", gridCols)}>
-                {pagedParticipants.map((p) => renderTile(p))}
-              </div>
-
-              {totalPages > 1 && (
-                <div className="mt-2 flex items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    disabled={safePage === 0}
-                    onClick={() => setPage((p) => Math.max(0, p - 1))}
-                    className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] disabled:opacity-40 cursor-pointer"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  <span className="font-mono text-[12px] tabular-nums text-studio-secondary">
-                    Page {safePage + 1} / {totalPages}
+            <div className="relative flex h-full flex-col justify-center gap-3 overflow-y-auto studio-scroll">
+              {screenShareInfo && !screenShareInfo.isLocal && screenShareHidden && (
+                <div className="mx-auto flex items-center gap-2.5 rounded-full glass-panel-strong px-3.5 py-1.5 text-[12px] shadow-[inset_0_0_0_1px_var(--accent-signal-border)]">
+                  <MonitorUp className="h-3.5 w-3.5 text-signal" strokeWidth={1.7} />
+                  <span className="text-studio-secondary">
+                    <span className="font-medium text-studio-text">
+                      {screenShareInfo.presenterName}
+                    </span>{" "}
+                    is sharing their screen
                   </span>
                   <button
                     type="button"
-                    disabled={safePage >= totalPages - 1}
-                    onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                    className="glass-control inline-flex h-8 w-8 items-center justify-center rounded-[8px] disabled:opacity-40 cursor-pointer"
+                    onClick={() => setScreenShareHidden(false)}
+                    className="inline-flex items-center gap-1 rounded-full bg-signal-dim px-2.5 py-0.5 font-medium text-signal hover:bg-signal/25 cursor-pointer"
                   >
-                    <ChevronRight className="h-4 w-4" />
+                    <Eye className="h-3 w-3" strokeWidth={1.8} />
+                    Show screen
                   </button>
+                </div>
+              )}
+
+              {/* Floating slide arrows when there are multiple pages of participants */}
+              {totalPages > 1 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={safePage === 0}
+                    aria-label="Previous participants page"
+                    onClick={() => {
+                      setSlideDir(-1);
+                      setPage((p) => Math.max(0, p - 1));
+                    }}
+                    className="absolute left-1.5 top-1/2 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full glass-panel-strong text-studio-text shadow-[0_10px_28px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.14)] transition-all hover:scale-105 hover:text-signal disabled:pointer-events-none disabled:opacity-25 cursor-pointer sm:left-2.5 sm:h-11 sm:w-11"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages - 1}
+                    aria-label="Next participants page"
+                    onClick={() => {
+                      setSlideDir(1);
+                      setPage((p) => Math.min(totalPages - 1, p + 1));
+                    }}
+                    className="absolute right-1.5 top-1/2 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full glass-panel-strong text-studio-text shadow-[0_10px_28px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.14)] transition-all hover:scale-105 hover:text-signal disabled:pointer-events-none disabled:opacity-25 cursor-pointer sm:right-2.5 sm:h-11 sm:w-11"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={`page-${safePage}`}
+                  initial={{ opacity: 0, x: slideDir * 28 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: slideDir * -28 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className={cn(
+                    "grid w-full gap-3.5",
+                    totalPages > 1 && "px-10 sm:px-14",
+                    gridCols
+                  )}
+                >
+                  {pagedParticipants.map((p) => renderTile(p))}
+                </motion.div>
+              </AnimatePresence>
+
+              {totalPages > 1 && (
+                <div className="mt-2 flex items-center justify-center gap-2">
+                  {Array.from({ length: totalPages }).map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      aria-label={`Go to participants page ${idx + 1}`}
+                      onClick={() => {
+                        setSlideDir(idx >= safePage ? 1 : -1);
+                        setPage(idx);
+                      }}
+                      className={cn(
+                        "h-2 rounded-full transition-all duration-200 cursor-pointer",
+                        idx === safePage
+                          ? "w-6 bg-signal shadow-[0_0_10px_rgba(45,212,191,0.55)]"
+                          : "w-2 bg-studio-muted/45 hover:bg-studio-secondary"
+                      )}
+                    />
+                  ))}
+                  <span className="ml-1.5 font-mono text-[11px] tabular-nums text-studio-muted">
+                    {safePage + 1} / {totalPages}
+                  </span>
                 </div>
               )}
             </div>

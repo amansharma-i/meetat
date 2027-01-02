@@ -4,6 +4,7 @@ import { db } from "@/lib/store";
 import { createSessionCookie } from "@/lib/auth/session";
 import { generateSessionToken, hashToken } from "@/lib/auth/crypto";
 import { guardApiRequest } from "@/lib/security/guard";
+import { sanitizeNextPath } from "@/lib/auth/redirect";
 
 export const runtime = "nodejs";
 
@@ -25,6 +26,7 @@ function safeEqual(a: string, b: string): boolean {
 function redirectAndClearState(url: string, provider: string): NextResponse {
   const res = NextResponse.redirect(url);
   res.cookies.delete(stateCookieName(provider));
+  res.cookies.delete("meetat_oauth_next");
   return res;
 }
 
@@ -206,8 +208,15 @@ export async function GET(
         codeHash: hashToken(challengeToken),
         expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
       });
+      const nextAfter2fa = sanitizeNextPath(
+        request.cookies.get("meetat_oauth_next")?.value
+      );
+      const nextQuery =
+        nextAfter2fa !== "/dashboard"
+          ? `&next=${encodeURIComponent(nextAfter2fa)}`
+          : "";
       const res = redirectAndClearState(
-        `${SITE_URL}/login?step=2fa&email=${encodeURIComponent(user.email)}`,
+        `${SITE_URL}/login?step=2fa&email=${encodeURIComponent(user.email)}${nextQuery}`,
         provider
       );
       res.cookies.set("meetat_2fa_challenge", challengeToken, {
@@ -220,8 +229,11 @@ export async function GET(
       return res;
     }
 
+    const nextPath = sanitizeNextPath(
+      request.cookies.get("meetat_oauth_next")?.value
+    );
     await createSessionCookie(user.id, request.headers.get("user-agent"));
-    return redirectAndClearState(`${SITE_URL}/dashboard`, provider);
+    return redirectAndClearState(`${SITE_URL}${nextPath}`, provider);
   } catch (err) {
     console.error("OAuth callback error:", err);
     return redirectAndClearState(

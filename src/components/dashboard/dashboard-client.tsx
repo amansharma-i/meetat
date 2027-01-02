@@ -21,6 +21,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Megaphone,
   Plus,
   Radio,
   RefreshCw,
@@ -827,6 +828,13 @@ export function DashboardClient({
               </button>
             );
           })}
+          <Link
+            href="/whats-new"
+            className="flex shrink-0 items-center gap-2.5 rounded-[10px] px-3 py-2.5 text-[13.5px] font-medium text-studio-secondary hover:bg-studio-surface hover:text-studio-text transition-colors"
+          >
+            <Megaphone className="h-4 w-4 text-signal" strokeWidth={1.65} />
+            <span>What&apos;s New</span>
+          </Link>
         </nav>
 
         <div className="mt-auto hidden lg:block border-t border-hairline p-4 space-y-2">

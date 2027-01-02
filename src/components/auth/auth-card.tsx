@@ -35,13 +35,16 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function OAuthButtons() {
+export function OAuthButtons({ nextPath }: { nextPath?: string }) {
+  const suffix =
+    nextPath && nextPath !== "/dashboard"
+      ? `?next=${encodeURIComponent(nextPath)}`
+      : "";
   return (
     <div className="grid grid-cols-2 gap-2.5">
       {/* OAuth initiation must be a full-page navigation to the API route. */}
-      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a
-        href="/api/auth/oauth/google"
+        href={`/api/auth/oauth/google${suffix}`}
         className="glass-control inline-flex h-10 items-center justify-center gap-2 rounded-[9px] text-[13px] font-medium text-studio-text"
       >
         <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -52,9 +55,8 @@ export function OAuthButtons() {
         </svg>
         Google
       </a>
-      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a
-        href="/api/auth/oauth/github"
+        href={`/api/auth/oauth/github${suffix}`}
         className="glass-control inline-flex h-10 items-center justify-center gap-2 rounded-[9px] text-[13px] font-medium text-studio-text"
       >
         <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">

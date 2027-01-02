@@ -8,10 +8,12 @@ import { AuthShell, OAuthButtons } from "@/components/auth/auth-card";
 import { studioSound } from "@/lib/sounds";
 import { loginWithPasskey } from "@/lib/webauthn-client";
 import { parseRetryAfter, useCooldown } from "@/lib/use-cooldown";
+import { buildAuthHref, sanitizeNextPath } from "@/lib/auth/redirect";
 
 function LoginFormInner() {
   const router = useRouter();
   const params = useSearchParams();
+  const nextPath = sanitizeNextPath(params.get("next"));
   const initialError = params.get("error");
   const initialStep = params.get("step") === "2fa" ? "2fa" : "credentials";
 
@@ -60,7 +62,7 @@ function LoginFormInner() {
       }
 
       studioSound.play("join");
-      router.push("/dashboard");
+      router.push(nextPath);
       router.refresh();
     } catch {
       setError("Network error while signing in.");
@@ -83,7 +85,7 @@ function LoginFormInner() {
         return;
       }
       studioSound.play("join");
-      router.push("/dashboard");
+      router.push(nextPath);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Passkey sign-in failed.");
@@ -151,7 +153,7 @@ function LoginFormInner() {
         return;
       }
       studioSound.play("join");
-      router.push("/dashboard");
+      router.push(nextPath);
       router.refresh();
     } catch {
       setError("Network error while verifying code.");
@@ -179,7 +181,7 @@ function LoginFormInner() {
         return;
       }
       studioSound.play("join");
-      router.push("/dashboard");
+      router.push(nextPath);
       router.refresh();
     } catch {
       setError("Network error while verifying 2FA.");
@@ -324,7 +326,7 @@ function LoginFormInner() {
           </p>
 
           <div className="mt-6">
-            <OAuthButtons />
+            <OAuthButtons nextPath={nextPath} />
           </div>
 
           <div className="my-5 flex items-center gap-3 text-[12px] text-studio-muted">
@@ -427,7 +429,10 @@ function LoginFormInner() {
 
           <p className="mt-6 text-center text-[13px] text-studio-muted">
             New to MeetAt?{" "}
-            <Link href="/signup" className="text-studio-text hover:text-signal">
+            <Link
+              href={buildAuthHref("/signup", nextPath)}
+              className="text-studio-text hover:text-signal"
+            >
               Create account
             </Link>
           </p>

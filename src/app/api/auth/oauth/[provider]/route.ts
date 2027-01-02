@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { guardApiRequest } from "@/lib/security/guard";
+import { sanitizeNextPath } from "@/lib/auth/redirect";
 
 export const runtime = "nodejs";
 
@@ -22,6 +23,14 @@ export async function GET(
 
   const { provider } = await context.params;
   const state = crypto.randomBytes(16).toString("hex");
+  const nextPath = sanitizeNextPath(request.nextUrl.searchParams.get("next"));
+  const cookieOpts = {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 600,
+  };
 
   if (provider === "google") {
     const clientId = process.env.GOOGLE_CLIENT_ID;
@@ -41,13 +50,8 @@ export async function GET(
     authUrl.searchParams.set("state", state);
 
     const res = NextResponse.redirect(authUrl);
-    res.cookies.set("meetat_oauth_state_google", state, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 600,
-    });
+    res.cookies.set("meetat_oauth_state_google", state, cookieOpts);
+    res.cookies.set("meetat_oauth_next", nextPath, cookieOpts);
     return res;
   }
 
@@ -68,13 +72,8 @@ export async function GET(
     authUrl.searchParams.set("state", state);
 
     const res = NextResponse.redirect(authUrl);
-    res.cookies.set("meetat_oauth_state_github", state, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 600,
-    });
+    res.cookies.set("meetat_oauth_state_github", state, cookieOpts);
+    res.cookies.set("meetat_oauth_next", nextPath, cookieOpts);
     return res;
   }
 

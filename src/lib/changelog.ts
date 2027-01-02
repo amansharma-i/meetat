@@ -1,0 +1,243 @@
+export type ChangelogCategory =
+  | "Feature"
+  | "Improvement"
+  | "Fix"
+  | "Security"
+  | "UI/UX"
+  | "API";
+
+export type ChangelogEntry = {
+  id: string;
+  version: string;
+  date: string;
+  category: ChangelogCategory;
+  title: string;
+  summary: string;
+  highlights: string[];
+};
+
+/**
+ * Single source of truth for MeetAt's launch-to-latest timeline (/whats-new).
+ * Prepend a new entry at the top whenever shipping a new feature, fix, or improvement.
+ */
+export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "whats-new-roadmap",
+    version: "v2.9.0",
+    date: "2027-01-02",
+    category: "Feature",
+    title: "What's New & Full Product Roadmap",
+    summary:
+      "Launched a dedicated changelog and roadmap page accessible from both the footer and the dashboard sidebar.",
+    highlights: [
+      "Complete chronological timeline from launch to the latest update",
+      "Filter releases by category (Feature, Security, UI/UX, API, Fix, Improvement) or search keywords",
+      "Single-source changelog file kept up to date with every change",
+    ],
+  },
+  {
+    id: "auth-next-redirects",
+    version: "v2.8.0",
+    date: "2027-01-02",
+    category: "Security",
+    title: "Smart Post-Login & Post-Signup Redirects",
+    summary:
+      "Protected pages now return you straight to the destination you originally tried to visit after signing in or creating an account.",
+    highlights: [
+      "Preserves ?next= across password, passkey, email OTP, TOTP 2FA, and Google/GitHub OAuth flows",
+      "Strict same-origin relative path sanitization prevents open-redirect vulnerabilities",
+      "Maintains destination link when switching between Sign in and Create account",
+    ],
+  },
+  {
+    id: "meeting-signal-strength",
+    version: "v2.7.0",
+    date: "2027-01-02",
+    category: "Feature",
+    title: "Live Connection Signal Strength Meter",
+    summary:
+      "See real-time network quality for yourself and other participants using LiveKit's native connection telemetry.",
+    highlights: [
+      "4-bar color-coded indicator (Excellent, Good, Poor, Lost) in the top meeting header",
+      "Compact signal bars inside each participant tile's name capsule",
+      "Zero extra polling — powered directly by RoomEvent.ConnectionQualityChanged",
+    ],
+  },
+  {
+    id: "participant-tiles-and-slider",
+    version: "v2.6.0",
+    date: "2027-01-02",
+    category: "UI/UX",
+    title: "Glowing Line-Free Participant Tiles & Slide Arrows",
+    summary:
+      "Redesigned video tiles with ambient color-tinted glows and added smooth slide arrows for browsing large meetings.",
+    highlights: [
+      "Removed background grid lines inside participant containers for a cleaner studio look",
+      "Added soft ambient radial glow behind avatars and luminous speaking/pinned halos",
+      "Floating left/right slide arrows and animated page transitions for multi-page grids",
+      "Scrollable filmstrip arrows during screen sharing so every participant stays reachable",
+    ],
+  },
+  {
+    id: "transcript-speaker-and-screenshare-fixes",
+    version: "v2.5.0",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Accurate Transcript Speakers, No Mirror Screen Share & Hide Controls",
+    summary:
+      "Fixed speaker attribution during transcription, eliminated the infinite screen-share mirror, and added per-viewer hide/show toggles.",
+    highlights: [
+      "Tracks recent local and remote speakers with audio levels so transcripts stop blaming the host",
+      "Shows a 'You are sharing your screen' card instead of mirroring your own screen recursively",
+      "Added Preview anyway / Stop sharing controls for the presenter",
+      "Added Eye/Eye-off toggles to hide any participant's camera (audio keeps playing) or hide someone else's screen share",
+    ],
+  },
+  {
+    id: "rest-api-workbench",
+    version: "v2.4.0",
+    date: "2026-12-31",
+    category: "API",
+    title: "3-Column Interactive REST API Reference",
+    summary:
+      "Redesigned /api into a modern REST workbench with grouped navigation, multi-language snippets, and live header inspection.",
+    highlights: [
+      "Sticky endpoint sidebar with instant search ('/' shortcut) and HTTP method filters",
+      "Center spec panel with Copy URL, JSON schemas, rate-limit headers, and Prev/Next controls",
+      "Copyable cURL, fetch, and Python snippets alongside a live Try-It GET runner",
+      "Visual rate-limit remaining meter and Body/Headers response tabs",
+    ],
+  },
+  {
+    id: "voice-wave-and-dock-tooltips",
+    version: "v2.3.0",
+    date: "2026-12-31",
+    category: "UI/UX",
+    title: "Amplitude-Reactive Voice Wave & Animated Dock Tooltips",
+    summary:
+      "Replaced the floating speaking pill with a live waveform indicator that scales with voice volume and added animated hover labels on meeting controls.",
+    highlights: [
+      "Removed the floating '<name> is speaking' pill from the meeting stage",
+      "4-bar VoiceWave scales height dynamically from quiet to loud speech in tiles and the Participants tab",
+      "Smooth fade/slide hover tooltips with keyboard shortcut hints on every dock button",
+    ],
+  },
+  {
+    id: "fast-local-voice-detection",
+    version: "v2.2.0",
+    date: "2026-12-31",
+    category: "Improvement",
+    title: "Instant Local Microphone Voice Detection",
+    summary:
+      "Eliminated SFU round-trip speaking indicator lag by analyzing local mic audio directly in the browser.",
+    highlights: [
+      "Web Audio AnalyserNode sampling time-domain RMS every 25ms with adaptive noise floor",
+      "Instant attack with smooth 320ms hangover prevents flickering between syllables",
+      "Upgraded pre-join mic meter smoothing for snappy hardware checks",
+    ],
+  },
+  {
+    id: "b2-recording-sync",
+    version: "v2.1.0",
+    date: "2026-12-31",
+    category: "Fix",
+    title: "Direct Backblaze B2 Recording Sync & Region Auto-Fix",
+    summary:
+      "Recordings stored in Backblaze B2 now appear reliably in the Recordings tab with working presigned download links.",
+    highlights: [
+      "Added zero-dependency AWS SigV4 ListObjectsV2 bucket sync for video files",
+      "Automatically derives canonical Backblaze B2 region from endpoint URL",
+      "Tenant-isolated visibility for hosts, co-hosts, and orphaned pre-migration files for admins",
+      "LiveKit Egress status reconciliation on dashboard load and refresh",
+    ],
+  },
+  {
+    id: "multilingual-transcription-summaries",
+    version: "v2.0.0",
+    date: "2026-12-31",
+    category: "Feature",
+    title: "Fast Multilingual Live Transcription & Gemini AI Summaries",
+    summary:
+      "Rebuilt live captions and AI summaries from the ground up for 31 languages, instant streaming text, and resilient model fallback.",
+    highlights: [
+      "Added 31 speech & summary languages including auto-detect mode",
+      "Instant interim streaming captions with exponential backoff restarts and clear error states",
+      "Deduplicated Gemini fallback chain with 8s per-model timeout and thinkingBudget: 0 for low latency",
+      "Upgraded multilingual local extractive summary fallback when AI API is unavailable",
+    ],
+  },
+  {
+    id: "rate-limiting-and-production-hardening",
+    version: "v1.9.0",
+    date: "2026-12-30",
+    category: "Security",
+    title: "Two-Layer Rate Limiting & Production Hardening",
+    summary:
+      "Locked down all 45 API routes, email senders, and auth forms with sliding-window throttles, live 429 cooldowns, and stricter CSP headers.",
+    highlights: [
+      "Edge burst shield (120 req/1m on /api/*, 40 req/1m on auth pages) plus per-route/email limits",
+      "Live countdown cooldown banners on Login, Signup, Forgot Password, Reset Password, and Newsletter",
+      "Hardened production CSP, signed LiveKit webhooks, and deep MongoDB/LiveKit health checks",
+      "Host-only banned list & unban UI, ended-room reopening, and moderator-gated whiteboard clearing",
+    ],
+  },
+  {
+    id: "roles-moderation-and-controls",
+    version: "v1.8.0",
+    date: "2026-12-26",
+    category: "Feature",
+    title: "Co-Hosts, Kick/Ban Controls, Background Blur & Soundboard",
+    summary:
+      "Expanded live moderation powers and creative room controls for large meetings and webinars.",
+    highlights: [
+      "Host can promote/demote co-hosts, end meeting for all, remove, ban, and unban participants",
+      "Co-hosts can mute individuals, mute all, request unmute, and kick/remove disruptive guests",
+      "Added virtual background blur, studio video overlays, and live soundboard FX",
+      "Social OAuth avatars fetched from Google/GitHub and displayed in meetings",
+    ],
+  },
+  {
+    id: "auth-2fa-passkeys-oauth",
+    version: "v1.5.0",
+    date: "2026-12-24",
+    category: "Security",
+    title: "Full Auth Suite: Passkeys, TOTP 2FA, OTP & OAuth",
+    summary:
+      "Built a complete zero-trust authentication system backed by MongoDB, Resend email OTP, and WebAuthn passkeys.",
+    highlights: [
+      "Email/password signup with OTP verification, forgot/reset password, and Resend API delivery",
+      "WebAuthn passkey registration and passwordless sign-in",
+      "Authenticator app TOTP 2FA with one-time recovery codes",
+      "Google & GitHub OAuth with verified email enforcement and reCAPTCHA v3 protection",
+    ],
+  },
+  {
+    id: "workspace-dashboard-and-tools",
+    version: "v1.2.0",
+    date: "2026-12-23",
+    category: "Feature",
+    title: "Workspace Dashboard, Collaboration Suite & Storage",
+    summary:
+      "Launched the full workspace dashboard with scheduling, hardware test studio, Backblaze B2 storage, and in-meeting tools.",
+    highlights: [
+      "Advanced meeting scheduling with optional passcodes, waiting rooms, and recurrence",
+      "In-meeting chat & private DMs, file attachments, raised hands, reactions, polls, Q&A, and whiteboard",
+      "Breakout rooms, local & Backblaze B2 cloud recording, notifications, and activity logs",
+      "Responsive glassmorphic design with dark/light/system themes and procedural studio sound effects",
+    ],
+  },
+  {
+    id: "initial-launch",
+    version: "v1.0.0",
+    date: "2026-12-20",
+    category: "Feature",
+    title: "MeetAt Initial Launch",
+    summary:
+      "First release of MeetAt: high-definition video conferencing and webinars engineered to scale past 100+ participants.",
+    highlights: [
+      "Next.js App Router + LiveKit SFU architecture for low-latency HD audio and video",
+      "Screen sharing, adaptive paginated participant grid, and personal meeting rooms",
+      "DTLS-SRTP media encryption with dedicated About, Security, Privacy, Terms, and Cookie pages",
+    ],
+  },
+];
