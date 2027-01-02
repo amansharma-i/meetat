@@ -231,6 +231,7 @@ function ParticipantVideoTile({
   virtualBg,
   overlay = "none",
   pinned,
+  compact = false,
   cameraHidden = false,
   onTogglePin,
   onToggleHideCamera,
@@ -250,6 +251,7 @@ function ParticipantVideoTile({
   virtualBg?: VirtualBackgroundId;
   overlay?: VideoOverlayId;
   pinned?: boolean;
+  compact?: boolean;
   cameraHidden?: boolean;
   onTogglePin?: () => void;
   onToggleHideCamera?: () => void;
@@ -399,7 +401,12 @@ function ParticipantVideoTile({
       {!isLocal && <audio ref={audioRef} autoPlay />}
 
       {!hasVideo && (
-        <div className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden">
+        <div
+          className={cn(
+            "relative flex h-full w-full flex-col items-center justify-center gap-2 overflow-hidden",
+            compact && "pb-8"
+          )}
+        >
           {/* Soft unique ambient glow behind avatar (no grid lines) */}
           <div
             aria-hidden="true"
@@ -429,7 +436,7 @@ function ParticipantVideoTile({
               name={label}
               src={avatarUrl}
               color={avatarColor || "#171d29"}
-              size="lg"
+              size={compact ? "md" : "lg"}
               speaking={isSpeaking}
             />
           </div>
@@ -495,8 +502,18 @@ function ParticipantVideoTile({
       )}
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/50 via-black/15 to-transparent" />
-      <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2">
-        <div className="inline-flex max-w-full items-center gap-2 rounded-full bg-studio-deep/75 px-3 py-1.5 backdrop-blur-xl shadow-[0_6px_18px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+      <div
+        className={cn(
+          "absolute flex items-center justify-between gap-2",
+          compact ? "inset-x-2 bottom-2" : "inset-x-3 bottom-3"
+        )}
+      >
+        <div
+          className={cn(
+            "inline-flex max-w-full items-center rounded-full bg-studio-deep/75 backdrop-blur-xl shadow-[0_6px_18px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.06)]",
+            compact ? "gap-1.5 px-2.5 py-1" : "gap-2 px-3 py-1.5"
+          )}
+        >
           {micMuted ? (
             <MicOff className="h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={1.8} />
           ) : isSpeaking ? (
@@ -507,7 +524,12 @@ function ParticipantVideoTile({
               strokeWidth={1.7}
             />
           )}
-          <span className="truncate text-[12px] font-medium tracking-[-0.01em] text-studio-text">
+          <span
+            className={cn(
+              "truncate font-medium tracking-[-0.01em] text-studio-text",
+              compact ? "text-[11px]" : "text-[12px]"
+            )}
+          >
             {label} {isLocal ? "(You)" : ""}
           </span>
           {isCoHost && (
@@ -2650,7 +2672,7 @@ function ActiveMeetingRoom({
   const togglePin = (identity: string) =>
     setPinnedId((prev) => (prev === identity ? null : identity));
 
-  const renderTile = (p: Participant) => {
+  const renderTile = (p: Participant, compact = false) => {
     const isLocal = p instanceof LocalParticipant;
     return (
       <ParticipantVideoTile
@@ -2670,6 +2692,7 @@ function ActiveMeetingRoom({
         virtualBg={isLocal ? devPrefs.virtualBg : bgOverrides[p.identity] || "none"}
         overlay={isLocal ? videoOverlay : overlayOverrides[p.identity] || "none"}
         pinned={pinnedId === p.identity}
+        compact={compact}
         cameraHidden={!isLocal && hiddenCamIds.has(p.identity)}
         onTogglePin={() => togglePin(p.identity)}
         onToggleHideCamera={!isLocal ? () => toggleHideCamera(p.identity) : undefined}
@@ -3099,8 +3122,8 @@ function ActiveMeetingRoom({
                 }}
                 onPresenceChange={(active) => publishWbPresence(active, localWbColor)}
               />
-              <div className="hidden lg:flex flex-col gap-2.5 overflow-y-auto studio-scroll">
-                {pagedParticipants.slice(0, 4).map((p) => renderTile(p))}
+              <div className="hidden lg:flex flex-col gap-3 overflow-y-auto px-2 py-2 studio-scroll">
+                {pagedParticipants.slice(0, 4).map((p) => renderTile(p, true))}
               </div>
             </div>
           ) : screenShareInfo && (!screenShareHidden || screenShareInfo.isLocal) ? (
@@ -3142,11 +3165,11 @@ function ActiveMeetingRoom({
                 )}
                 <div
                   ref={filmstripRef}
-                  className="flex w-full gap-2.5 overflow-x-auto pb-1 studio-scroll lg:flex-col lg:overflow-y-auto lg:pb-0 lg:py-10"
+                  className="flex w-full gap-3 overflow-x-auto px-2 py-2 studio-scroll lg:flex-col lg:overflow-y-auto lg:py-10"
                 >
                   {participants.map((p) => (
-                    <div key={p.identity} className="w-[210px] shrink-0 lg:w-full">
-                      {renderTile(p)}
+                    <div key={p.identity} className="w-[214px] shrink-0 lg:w-full">
+                      {renderTile(p, true)}
                     </div>
                   ))}
                 </div>

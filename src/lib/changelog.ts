@@ -22,6 +22,19 @@ export type ChangelogEntry = {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: "side-filmstrip-tile-polish",
+    version: "v2.9.9",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Compact Side-Strip Participant Tiles Without Clipped Glow",
+    summary:
+      "Fixed avatar/name overlap and clipped glowing borders on side-panel participant tiles during whiteboard and screen-share views.",
+    highlights: [
+      "Added compact mode to ParticipantVideoTile (smaller md avatar, extra bottom offset, tighter name capsule)",
+      "Added inner horizontal/vertical padding in whiteboard and screen-share side strips so speaking glows are never clipped",
+    ],
+  },
+  {
     id: "seamless-dock-dot-grid",
     version: "v2.9.8",
     date: "2027-01-02",
