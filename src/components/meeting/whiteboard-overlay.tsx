@@ -2,10 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Eraser, PenTool, Trash2, X } from "lucide-react";
+import { useTheme } from "@/components/theme-provider";
 import { cn } from "@/lib/utils";
 import { studioSound } from "@/lib/sounds";
 
-const BOARD_BG = "#0b0e14";
+const BOARD_BG_DARK = "#0b0e14";
+const BOARD_BG_LIGHT = "#f8fafc";
+const BOARD_DOT_DARK = "rgba(237,241,247,0.08)";
+const BOARD_DOT_LIGHT = "rgba(15,23,42,0.12)";
 
 export const WHITEBOARD_COLORS = [
   "#2dd4bf",
@@ -73,21 +77,31 @@ export function WhiteboardOverlay({
   const drawingRef = useRef(false);
   const lastRef = useRef<{ x: number; y: number } | null>(null);
 
+  const { resolved } = useTheme();
+  const isLight = resolved === "light";
+  const boardBg = isLight ? BOARD_BG_LIGHT : BOARD_BG_DARK;
+  const boardDot = isLight ? BOARD_DOT_LIGHT : BOARD_DOT_DARK;
+
   const [eraser, setEraser] = useState(false);
 
-  const drawSegment = useCallback((ctx: CanvasRenderingContext2D, s: BoardStroke) => {
-    const w = ctx.canvas.width;
-    const h = ctx.canvas.height;
-    const isEraser = s.tool === "eraser" || (!s.tool && s.color === BOARD_BG);
-    ctx.beginPath();
-    ctx.strokeStyle = isEraser ? BOARD_BG : s.authorColor || s.color;
-    ctx.lineWidth = s.width;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.moveTo(s.x1 * w, s.y1 * h);
-    ctx.lineTo(s.x2 * w, s.y2 * h);
-    ctx.stroke();
-  }, []);
+  const drawSegment = useCallback(
+    (ctx: CanvasRenderingContext2D, s: BoardStroke) => {
+      const w = ctx.canvas.width;
+      const h = ctx.canvas.height;
+      const isEraser =
+        s.tool === "eraser" ||
+        (!s.tool && (s.color === BOARD_BG_DARK || s.color === BOARD_BG_LIGHT));
+      ctx.beginPath();
+      ctx.strokeStyle = isEraser ? boardBg : s.authorColor || s.color;
+      ctx.lineWidth = s.width;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.moveTo(s.x1 * w, s.y1 * h);
+      ctx.lineTo(s.x2 * w, s.y2 * h);
+      ctx.stroke();
+    },
+    [boardBg]
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -95,11 +109,11 @@ export function WhiteboardOverlay({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.fillStyle = BOARD_BG;
+    ctx.fillStyle = boardBg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Subtle studio dot pattern on board
-    ctx.fillStyle = "rgba(237,241,247,0.08)";
+    ctx.fillStyle = boardDot;
     for (let x = 24; x < canvas.width; x += 28) {
       for (let y = 24; y < canvas.height; y += 28) {
         ctx.fillRect(x, y, 1.5, 1.5);
@@ -107,7 +121,7 @@ export function WhiteboardOverlay({
     }
 
     strokes.forEach((s) => drawSegment(ctx, s));
-  }, [strokes, drawSegment]);
+  }, [strokes, drawSegment, boardBg, boardDot]);
 
   const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = e.currentTarget;
@@ -143,7 +157,7 @@ export function WhiteboardOverlay({
     const isEraser = eraser;
     const stroke: BoardStroke = {
       id: `${Date.now()}-${Math.random()}`,
-      color: isEraser ? BOARD_BG : localAuthor.color,
+      color: isEraser ? boardBg : localAuthor.color,
       width: isEraser ? 20 : 3,
       x1: lastRef.current.x,
       y1: lastRef.current.y,
@@ -313,7 +327,10 @@ export function WhiteboardOverlay({
         )}
       </div>
 
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-studio-bg">
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden"
+        style={{ backgroundColor: boardBg }}
+      >
         <canvas
           ref={canvasRef}
           width={1280}

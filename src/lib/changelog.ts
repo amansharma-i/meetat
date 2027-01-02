@@ -22,6 +22,32 @@ export type ChangelogEntry = {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    id: "shortcut-key-repeat-fix",
+    version: "v2.9.7",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Ignore Key Repeat on Meeting Shortcuts",
+    summary:
+      "Holding down keyboard shortcuts (M, V, S, H, C) no longer rapidly toggles your mic, camera, screen share, hand raise, or chat on and off.",
+    highlights: [
+      "Added e.repeat guard to the meeting room keydown handler",
+      "Each shortcut now triggers cleanly once per key press",
+    ],
+  },
+  {
+    id: "whiteboard-light-theme",
+    version: "v2.9.6",
+    date: "2027-01-02",
+    category: "Fix",
+    title: "Theme-Adaptive Whiteboard Canvas",
+    summary:
+      "Fixed the collaborative whiteboard canvas so it automatically switches to a clean white background with subtle slate dots in light theme instead of staying black.",
+    highlights: [
+      "Connected WhiteboardOverlay to ThemeProvider (dark: #0b0e14, light: #f8fafc)",
+      "Updated eraser strokes and surrounding canvas letterboxing to match the active theme seamlessly",
+    ],
+  },
+  {
     id: "avatar-ring-centering-fix",
     version: "v2.9.5",
     date: "2027-01-02",

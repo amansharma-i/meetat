@@ -2593,7 +2593,7 @@ function ActiveMeetingRoom({
         else if (summary) setSummary(null);
         return;
       }
-      if (settingsOpen || leaveOpen || summary) return;
+      if (e.repeat || settingsOpen || leaveOpen || summary) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (
